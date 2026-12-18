@@ -1,0 +1,844 @@
+//! YouTube the way the tube app has it: tabs in Screenhall's window (the host), tabs dragged out into
+//! windows of their own, one WebView2 per tab. A hidden tab keeps running while its video plays;
+//! once paused it is suspended. Restored and middle-clicked tabs are only created when first shown.
+
+use crate::yt_model::{self as model, HOME, MAX_CLOSED, Session, Tabs, WinSession};
+use crate::{BG, Ev, Shared, Src, Target, logical_size, on_screen, open_external};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Instant;
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    platform::windows::{IconExtWindows, WindowExtWindows},
+    window::{Fullscreen, Theme, Window, WindowBuilder, WindowId},
+};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler};
+use windows::core::{BOOL, Interface};
+use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+const BAR_HTML: &str = include_str!("yt_bar.html");
+const PAGE_JS: &str = include_str!("yt_page.js");
+// YouTube pages hold more than one <video> (the hover preview player too), so "playing" looks at
+// all of them and the position comes from the main player (#movie_player).
+const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video')]; \
+    const main = document.querySelector('#movie_player video'); \
+    return { t: main ? main.currentTime : 0, playing: vs.some(v => !v.paused && !v.ended), href: location.href }; })()";
+/// Windows closed within this many seconds of each other count as one "close all windows".
+const BURST_GAP: f64 = 2.0;
+
+#[derive(Debug)]
+pub enum YtEv {
+    Bar(WindowId, String),
+    Title(u64, String),
+    Open(u64, String),
+    State(u64, String),
+    /// A tab started or stopped making sound, or was (un)muted.
+    Audio(u64),
+    /// A tab dropped on another window's tab bar, at the index that bar computed.
+    Drop { tab: u64, to: WindowId, at: String },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+enum BarCmd {
+    Activate { i: usize },
+    Close { i: usize },
+    Mute { i: usize },
+    /// Collapses or expands the tab list on the left.
+    Collapse,
+    /// The tab list's right edge is dragged; `done` once the mouse is released.
+    Width { width: f64, done: bool },
+    Move { from: usize, to: usize },
+    Detach { i: usize, x: f64, y: f64 },
+    New,
+    Paste,
+    Settings,
+    Back,
+    Forward,
+    Reload,
+    Key { key: String },
+}
+
+#[derive(Deserialize)]
+struct State {
+    t: f64,
+    playing: bool,
+    href: String,
+}
+
+struct Win {
+    window: Rc<Window>,
+    bar: WebView,
+    tabs: Tabs,
+    /// The tab whose WebView is currently visible in this window.
+    shown: Option<u64>,
+    /// The page asked for fullscreen.
+    fullscreen: bool,
+}
+
+struct Closed {
+    saved: WinSession,
+    /// None for windows closed in an earlier run.
+    at: Option<Instant>,
+}
+
+pub struct Yt {
+    sh: Rc<Shared>,
+    main: Rc<Window>,
+    host: WindowId,
+    /// YouTube is the service on screen.
+    visible: bool,
+    /// Last session's windows until YouTube is opened for the first time.
+    saved: Option<(WinSession, Vec<WinSession>)>,
+    wins: HashMap<WindowId, Win>,
+    /// Order of the windows besides the host, for the session file.
+    order: Vec<WindowId>,
+    closed: Vec<Closed>,
+    live: HashMap<u64, WebView>,
+    /// Hidden tabs that are not suspended yet, because their video was still playing.
+    awake: HashSet<u64>,
+    /// The tab a small window shows or controls; it must not be suspended.
+    pub held: Option<u64>,
+    /// The tab whose WebView is in the picture-in-picture window.
+    pub floating: Option<u64>,
+}
+
+/// `sidebar`: width of the tab list on the left (Settings::sidebar).
+fn content_rect(w: &Win, sidebar: f64) -> Rect {
+    let size = logical_size(&w.window);
+    let left = if w.fullscreen { 0.0 } else { sidebar };
+    Rect {
+        position: LogicalPosition::new(left, 0.0).into(),
+        size: LogicalSize::new((size.width - left).max(0.0), size.height).into(),
+    }
+}
+
+fn bar_rect(w: &Win, sidebar: f64) -> Rect {
+    let size = logical_size(&w.window);
+    let width = if w.fullscreen { 0.0 } else { sidebar };
+    Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(width, size.height).into() }
+}
+
+/// (makes sound, is muted). Sound counts as playing while muted, too.
+fn audio(wv: &WebView) -> (bool, bool) {
+    let Ok(core) = wv.webview().cast::<ICoreWebView2_8>() else { return (false, false) };
+    let (mut playing, mut muted) = (BOOL::default(), BOOL::default());
+    unsafe {
+        let _ = core.IsDocumentPlayingAudio(&mut playing);
+        let _ = core.IsMuted(&mut muted);
+    }
+    (playing.as_bool(), muted.as_bool())
+}
+
+/// Top-left of the window's client area in logical screen coordinates.
+fn client_origin(w: &Window) -> Option<LogicalPosition<f64>> {
+    Some(w.inner_position().ok()?.to_logical(w.scale_factor()))
+}
+
+impl Yt {
+    pub fn new(sh: Rc<Shared>, main: Rc<Window>) -> Yt {
+        let s: Session = crate::model::load_json(&sh.dir.join("youtube.json"));
+        Yt {
+            host: main.id(),
+            sh,
+            main,
+            visible: false,
+            saved: Some((s.host, s.windows)),
+            wins: HashMap::new(),
+            order: Vec::new(),
+            closed: s.closed.into_iter().map(|saved| Closed { saved, at: None }).collect(),
+            live: HashMap::new(),
+            awake: HashSet::new(),
+            held: None,
+            floating: None,
+        }
+    }
+
+    fn sidebar(&self) -> f64 {
+        self.sh.settings.borrow().youtube.sidebar()
+    }
+
+    /// Puts YouTube into Screenhall's window; the first time this also opens last session's windows.
+    pub fn show(&mut self, target: &Target) {
+        self.visible = true;
+        if let Some((host, windows)) = self.saved.take() {
+            self.add_window(self.main.clone(), Tabs::from_saved(&host), None);
+            for s in windows.iter().filter(|s| !s.tabs.is_empty()) {
+                self.new_window(target, Tabs::from_saved(s), s.bounds, None);
+            }
+        } else {
+            let _ = self.wins[&self.host].bar.set_visible(true);
+        }
+        self.layout(self.host);
+        self.activate(self.host, self.wins[&self.host].tabs.active);
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+        let Some(w) = self.wins.get_mut(&self.host) else { return };
+        let _ = w.bar.set_visible(false);
+        if let Some(id) = w.shown.take().filter(|&id| self.floating != Some(id)) {
+            self.leave(id);
+        }
+    }
+
+    /// The tab on screen in Screenhall's window.
+    pub fn shown(&self) -> Option<u64> {
+        self.wins.get(&self.host)?.shown
+    }
+
+    pub fn is_shown(&self, id: u64) -> bool {
+        self.wins.values().any(|w| w.shown == Some(id))
+    }
+
+    /// Whether the tab belongs to Screenhall's window and not to one of its own.
+    pub fn in_host(&self, id: u64) -> bool {
+        self.wins.get(&self.host).is_some_and(|w| w.tabs.index_of(id).is_some())
+    }
+
+    pub fn view(&self, id: u64) -> Option<&WebView> {
+        self.live.get(&id)
+    }
+
+    pub fn host_fullscreen(&self) -> bool {
+        self.wins.get(&self.host).is_some_and(|w| w.fullscreen)
+    }
+
+    /// Selects a tab of Screenhall's window, for when YouTube is shown next.
+    pub fn select(&mut self, id: u64) {
+        if let Some(w) = self.wins.get_mut(&self.host) {
+            if let Some(i) = w.tabs.index_of(id) {
+                w.tabs.activate(i);
+            }
+        }
+    }
+
+    /// The picture-in-picture tab comes back into Screenhall's window, hidden.
+    pub fn land(&mut self) {
+        let Some(id) = self.floating.take() else { return };
+        if let Some(wv) = self.live.get(&id) {
+            let _ = wv.set_visible(false);
+            let _ = wv.reparent(self.main.hwnd());
+            self.awake.insert(id);
+        }
+    }
+
+    /// Frees the memory of Screenhall's tabs; they load again when YouTube is opened.
+    pub fn unload(&mut self) {
+        let ids: Vec<u64> = self.wins.get(&self.host).map_or(Vec::new(), |w| w.tabs.list.iter().map(|t| t.id).collect());
+        ids.into_iter().for_each(|id| self.drop_tab(id));
+    }
+
+    /// Which window holds tab `id`, and at which index.
+    fn find(&self, id: u64) -> Option<(WindowId, usize)> {
+        self.wins.iter().find_map(|(wid, w)| w.tabs.index_of(id).map(|i| (*wid, i)))
+    }
+
+    /// Opens a window and shows its active tab. `moving`: a live tab coming from another window,
+    /// whose WebView is moved in before it is shown, so it neither reloads nor stops playing.
+    fn new_window(&mut self, target: &Target, tabs: Tabs, bounds: Option<[f64; 4]>, moving: Option<u64>) -> WindowId {
+        let mut wb = WindowBuilder::new()
+            .with_title("YouTube - Screenhall")
+            .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+            .with_theme(Some(Theme::Dark))
+            .with_background_color(BG)
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+        wb = match bounds {
+            Some([x, y, w, h]) if on_screen(target, x, y) => wb.with_position(LogicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h)),
+            Some([_, _, w, h]) => wb.with_inner_size(LogicalSize::new(w, h)),
+            None => wb.with_inner_size(LogicalSize::new(1280.0, 800.0)),
+        };
+        let window = Rc::new(wb.build(target).expect("create window"));
+        let wid = window.id();
+        self.order.push(wid);
+        self.add_window(window, tabs, moving);
+        let active = self.wins[&wid].tabs.active;
+        self.activate(wid, active);
+        wid
+    }
+
+    fn add_window(&mut self, window: Rc<Window>, tabs: Tabs, moving: Option<u64>) {
+        if let Some(wv) = moving.and_then(|id| self.live.get(&id)) {
+            let _ = wv.reparent(window.hwnd());
+        }
+        let wid = window.id();
+        let p = self.sh.proxy.clone();
+        let bar = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+            .with_additional_browser_args(&self.sh.args)
+            .with_html(BAR_HTML)
+            .with_background_color(BG)
+            .with_bounds(Rect {
+                position: LogicalPosition::new(0.0, 0.0).into(),
+                size: LogicalSize::new(self.sidebar(), logical_size(&window).height).into(),
+            })
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(Ev::Yt(YtEv::Bar(wid, req.body().clone())));
+            })
+            .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+            .build_as_child(&*window)
+            .expect("create tab bar");
+        self.wins.insert(wid, Win { window, bar, tabs, shown: None, fullscreen: false });
+        self.layout(wid);
+    }
+
+    fn build_tab(&mut self, wid: WindowId, id: u64) {
+        let w = &self.wins[&wid];
+        let Some(i) = w.tabs.index_of(id) else { return };
+        let tab = &w.tabs.list[i];
+        let settings = self.sh.settings.borrow();
+        let rect = content_rect(w, settings.youtube.sidebar());
+        let script = format!("window.__yt = {};\n{PAGE_JS}", serde_json::to_string(&settings.youtube).unwrap());
+        let service = crate::model::youtube();
+        let (p1, p2, p3) = (self.sh.proxy.clone(), self.sh.proxy.clone(), self.sh.proxy.clone());
+        let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+            .with_additional_browser_args(&self.sh.args)
+            .with_url(model::resume_url(&tab.url, tab.time))
+            .with_initialization_script_for_main_only(script, true)
+            .with_initialization_script_for_main_only(crate::media_script(service), true)
+            .with_ipc_handler(move |req| {
+                let _ = p1.send_event(Ev::Page(Src::Tab(id), req.body().clone()));
+            })
+            .with_navigation_handler(|url| {
+                if model::allowed(&url) {
+                    return true;
+                }
+                open_external(&url);
+                false
+            })
+            .with_new_window_req_handler(move |url, _| {
+                // Ctrl/middle click and target=_blank: a background tab, like in a browser.
+                if model::allowed(&url) {
+                    let _ = p2.send_event(Ev::Yt(YtEv::Open(id, url)));
+                } else {
+                    open_external(&url);
+                }
+                NewWindowResponse::Deny
+            })
+            .with_bounds(rect)
+            .with_background_color(BG)
+            .with_visible(false)
+            .with_document_title_changed_handler(move |title| {
+                let _ = p3.send_event(Ev::Yt(YtEv::Title(id, title)));
+            })
+            .build_as_child(&*w.window)
+            .expect("create tab webview");
+        crate::hook(&wv, Src::Tab(id), &self.sh.proxy);
+        crate::set_zoom(&wv, settings.of(service).zoom);
+        // Missing in WebView2 runtimes before 2022: then there is just no speaker icon.
+        if let Ok(core) = wv.webview().cast::<ICoreWebView2_8>() {
+            let (p5, p6) = (self.sh.proxy.clone(), self.sh.proxy.clone());
+            let playing = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = p5.send_event(Ev::Yt(YtEv::Audio(id)));
+                Ok(())
+            }));
+            let muted = IsMutedChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = p6.send_event(Ev::Yt(YtEv::Audio(id)));
+                Ok(())
+            }));
+            let mut token = 0i64;
+            unsafe {
+                let _ = core.add_IsDocumentPlayingAudioChanged(&playing, &mut token);
+                let _ = core.add_IsMutedChanged(&muted, &mut token);
+            }
+        }
+        drop(settings);
+        self.live.insert(id, wv);
+    }
+
+    fn activate(&mut self, wid: WindowId, i: usize) {
+        let visible = self.visible || wid != self.host;
+        let Some(w) = self.wins.get_mut(&wid) else { return };
+        if i >= w.tabs.list.len() {
+            return;
+        }
+        w.tabs.activate(i);
+        if !visible {
+            return;
+        }
+        let id = w.tabs.list[i].id;
+        let old = w.shown.replace(id);
+        let leave_fullscreen = w.fullscreen && old != Some(id);
+        // A tab that just moved to another window is not "left": it keeps running there.
+        if let Some(old) = old.filter(|&o| o != id && w.tabs.index_of(o).is_some()) {
+            self.leave(old);
+        }
+        if !self.live.contains_key(&id) {
+            self.build_tab(wid, id);
+        }
+        self.awake.remove(&id);
+        if leave_fullscreen {
+            self.set_fullscreen(wid, false);
+        }
+        let w = &self.wins[&wid];
+        let wv = &self.live[&id];
+        let _ = wv.set_bounds(content_rect(w, self.sidebar()));
+        let _ = wv.set_visible(true);
+        let _ = wv.focus();
+        self.render_bar(wid);
+    }
+
+    /// Hides a tab. It stays awake while its video plays and is suspended once it is paused.
+    fn leave(&mut self, id: u64) {
+        let Some(wv) = self.live.get(&id) else { return };
+        let _ = wv.set_visible(false);
+        self.awake.insert(id);
+        self.poll(id);
+    }
+
+    fn poll(&self, id: u64) {
+        let Some(wv) = self.live.get(&id) else { return };
+        let p = self.sh.proxy.clone();
+        let _ = wv.evaluate_script_with_callback(STATE_JS, move |r| {
+            let _ = p.send_event(Ev::Yt(YtEv::State(id, r)));
+        });
+    }
+
+    fn drop_tab(&mut self, id: u64) {
+        self.live.remove(&id); // dropping the WebView destroys it
+        self.awake.remove(&id);
+        let _ = self.sh.proxy.send_event(Ev::Gone(id));
+    }
+
+    fn close_tab(&mut self, wid: WindowId, i: usize) {
+        let Some(w) = self.wins.get_mut(&wid) else { return };
+        if w.tabs.list.len() == 1 && i == 0 {
+            if wid != self.host {
+                self.close_window(wid);
+                return;
+            }
+            // Screenhall's window stays, so YouTube starts over.
+            w.tabs.push(HOME);
+        }
+        let Some(tab) = w.tabs.take(i) else { return };
+        if w.shown == Some(tab.id) {
+            w.shown = None;
+        }
+        let (unshown, next) = (w.shown.is_none(), w.tabs.active);
+        self.drop_tab(tab.id);
+        if unshown {
+            self.activate(wid, next);
+        } else {
+            self.render_bar(wid);
+        }
+    }
+
+    /// Closes a window besides the host with its tabs, like a browser, and remembers it for "reopen".
+    pub fn close_window(&mut self, wid: WindowId) {
+        let Some(w) = self.wins.get(&wid).filter(|_| wid != self.host) else { return };
+        let saved = w.tabs.to_saved(window_bounds(w));
+        self.remove_window(wid);
+        self.closed.insert(0, Closed { saved, at: Some(Instant::now()) });
+        self.closed.truncate(MAX_CLOSED);
+        self.save();
+        let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+    }
+
+    /// Drops a window and its tabs without remembering it.
+    fn remove_window(&mut self, wid: WindowId) {
+        if let Some(w) = self.wins.remove(&wid) {
+            for t in &w.tabs.list {
+                self.drop_tab(t.id);
+            }
+        }
+        self.order.retain(|&o| o != wid);
+    }
+
+    /// Needs the windows of the last session to be open already (`show`).
+    pub fn reopen(&mut self, target: &Target, i: usize) {
+        if i < self.closed.len() {
+            let c = self.closed.remove(i);
+            let wid = self.new_window(target, Tabs::from_saved(&c.saved), c.saved.bounds, None);
+            self.wins[&wid].window.set_focus();
+            self.save();
+            let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+        }
+    }
+
+    /// The tab titles of every closed window, for the settings page.
+    pub fn closed_titles(&self) -> Vec<Vec<&str>> {
+        self.closed.iter().map(|c| c.saved.tabs.iter().map(|t| if t.title.is_empty() { t.url.as_str() } else { t.title.as_str() }).collect()).collect()
+    }
+
+    /// A tab dragged out of the bar: onto another window's bar it joins that window,
+    /// anywhere else it becomes a window of its own.
+    fn detach(&mut self, target: &Target, wid: WindowId, i: usize, x: f64, y: f64) {
+        let Some(id) = self.wins.get(&wid).and_then(|w| w.tabs.list.get(i)).map(|t| t.id) else { return };
+        let sidebar = self.sidebar();
+        let over = self.wins.iter().find(|(other, w)| {
+            **other != wid
+                && (self.visible || **other != self.host)
+                && client_origin(&w.window).is_some_and(|o| {
+                    let size = logical_size(&w.window);
+                    x >= o.x - 8.0 && x <= o.x + sidebar + 8.0 && y >= o.y - 8.0 && y <= o.y + size.height + 8.0
+                })
+        });
+        if let Some((&to, w)) = over {
+            // Ask that bar where between its tabs the drop landed; the answer comes back as YtEv::Drop.
+            let local = client_origin(&w.window).map_or(0.0, |o| y - o.y);
+            let p = self.sh.proxy.clone();
+            let _ = w.bar.evaluate_script_with_callback(&format!("insertIndex({local})"), move |at| {
+                let _ = p.send_event(Ev::Yt(YtEv::Drop { tab: id, to, at }));
+            });
+            return;
+        }
+        let w = self.wins.get_mut(&wid).unwrap();
+        if w.tabs.list.len() < 2 {
+            return;
+        }
+        let tab = w.tabs.take(i).unwrap();
+        let was_shown = w.shown == Some(id);
+        if was_shown {
+            w.shown = None;
+        }
+        let size = logical_size(&w.window);
+        // The new window appears under the cursor, grabbed roughly where the tab was held.
+        let bounds = [x - 120.0, y - 20.0, size.width, size.height];
+        let nid = self.new_window(target, Tabs::with_tab(tab), Some(bounds), Some(id));
+        self.wins[&nid].window.set_focus();
+        self.after_tab_left(wid, was_shown);
+    }
+
+    /// The source window after one of its tabs moved away: show the next tab, or close it if empty.
+    fn after_tab_left(&mut self, wid: WindowId, was_shown: bool) {
+        let w = self.wins.get_mut(&wid).unwrap();
+        if w.tabs.list.is_empty() && wid == self.host {
+            w.tabs.push(HOME);
+        }
+        if w.tabs.list.is_empty() {
+            self.remove_window(wid);
+        } else if was_shown {
+            let next = w.tabs.active;
+            self.activate(wid, next);
+        } else {
+            self.render_bar(wid);
+        }
+        self.save();
+    }
+
+    fn drop_on(&mut self, tab_id: u64, to: WindowId, at: usize) {
+        let Some((from, i)) = self.find(tab_id) else { return };
+        if from == to || !self.wins.contains_key(&to) || (to == self.host && !self.visible) {
+            return;
+        }
+        let w = self.wins.get_mut(&from).unwrap();
+        let tab = w.tabs.take(i).unwrap();
+        let was_shown = w.shown == Some(tab_id);
+        if was_shown {
+            w.shown = None;
+        }
+        if let Some(wv) = self.live.get(&tab_id) {
+            let _ = wv.reparent(self.wins[&to].window.hwnd());
+        }
+        let i = self.wins.get_mut(&to).unwrap().tabs.insert(tab, at);
+        self.activate(to, i);
+        self.wins[&to].window.set_focus();
+        self.after_tab_left(from, was_shown);
+    }
+
+    fn render_bar(&self, wid: WindowId) {
+        let w = &self.wins[&wid];
+        let tabs: Vec<_> = w
+            .tabs
+            .list
+            .iter()
+            .map(|t| {
+                let (sound, muted) = self.live.get(&t.id).map_or((false, false), audio);
+                let title = if t.title.is_empty() { &t.url } else { &t.title };
+                serde_json::json!({ "id": t.id, "title": title, "url": t.url, "sound": sound, "muted": muted })
+            })
+            .collect();
+        let settings = &self.sh.settings.borrow().youtube;
+        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width });
+        let _ = w.bar.evaluate_script(&format!("render({data})"));
+    }
+
+    fn key(&mut self, target: &Target, wid: WindowId, key: &str) {
+        let n = self.wins[&wid].tabs.list.len();
+        let active = self.wins[&wid].tabs.active;
+        match key {
+            "new" => self.new_tab(wid, HOME),
+            "close" => self.close_tab(wid, active),
+            "next" => self.activate(wid, (active + 1) % n),
+            "prev" => self.activate(wid, (active + n - 1) % n),
+            "reopen" => self.reopen(target, 0),
+            // Ctrl+9 is always the last tab, as in browsers.
+            k if k.starts_with("tab") => {
+                if let Ok(d) = k[3..].parse::<usize>() {
+                    self.activate(wid, if d == 9 { n - 1 } else { d.saturating_sub(1).min(n - 1) });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn new_tab(&mut self, wid: WindowId, url: &str) {
+        let Some(w) = self.wins.get_mut(&wid) else { return };
+        let i = w.tabs.push(url);
+        self.activate(wid, i);
+    }
+
+    fn script(&self, wid: WindowId, js: &str) {
+        if let Some(wv) = self.wins[&wid].shown.and_then(|id| self.live.get(&id)) {
+            let _ = wv.evaluate_script(js);
+        }
+    }
+
+    /// Reloads what is on screen in Screenhall's window.
+    pub fn reload(&self) {
+        if let Some(w) = self.wins.get(&self.host) {
+            if let Some(wv) = w.tabs.list.get(w.tabs.active).and_then(|t| self.live.get(&t.id)) {
+                let _ = wv.evaluate_script("location.reload()");
+            }
+        }
+    }
+
+    fn bar_cmd(&mut self, target: &Target, wid: WindowId, cmd: BarCmd) {
+        match cmd {
+            BarCmd::Activate { i } => self.activate(wid, i),
+            BarCmd::Close { i } => self.close_tab(wid, i),
+            BarCmd::Mute { i } => {
+                // The IsMutedChanged event redraws the bar.
+                if let Some(wv) = self.wins[&wid].tabs.list.get(i).and_then(|t| self.live.get(&t.id)) {
+                    if let Ok(core) = wv.webview().cast::<ICoreWebView2_8>() {
+                        let _ = unsafe { core.SetIsMuted(!audio(wv).1) };
+                    }
+                }
+            }
+            BarCmd::Collapse => {
+                let mut s = self.sh.settings.borrow_mut();
+                s.youtube.collapsed = !s.youtube.collapsed;
+                self.sh.save_settings(&s);
+                drop(s);
+                self.layout_all();
+                let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+            }
+            BarCmd::Width { width, done } => {
+                let mut s = self.sh.settings.borrow_mut();
+                s.youtube.width = width;
+                s.youtube = s.youtube.clone().sanitized();
+                drop(s);
+                self.layout_all();
+                if done {
+                    // Also refreshes an open settings page, whose next save would bring the old width back.
+                    self.sh.save_settings(&self.sh.settings.borrow());
+                    let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+                }
+            }
+            BarCmd::Move { from, to } => {
+                self.wins.get_mut(&wid).unwrap().tabs.move_tab(from, to);
+                self.render_bar(wid);
+            }
+            BarCmd::Detach { i, x, y } => self.detach(target, wid, i, x, y),
+            BarCmd::New => self.new_tab(wid, HOME),
+            BarCmd::Paste => match clipboard_text().as_deref().and_then(model::youtube_link) {
+                Some(url) => self.new_tab(wid, &url),
+                None => {
+                    let _ = self.wins[&wid].bar.evaluate_script("toast('No YouTube link in the clipboard')");
+                }
+            },
+            BarCmd::Settings => {
+                let _ = self.sh.proxy.send_event(Ev::Dock("settings:youtube".into()));
+            }
+            BarCmd::Back => self.script(wid, "history.back()"),
+            BarCmd::Forward => self.script(wid, "history.forward()"),
+            BarCmd::Reload => self.script(wid, "location.reload()"),
+            BarCmd::Key { key } => self.key(target, wid, &key),
+        }
+    }
+
+    /// Running tabs pick the new values up for their next video.
+    pub fn settings_changed(&self) {
+        let settings = self.sh.settings.borrow();
+        let js = format!("window.__yt = {};", serde_json::to_string(&settings.youtube).unwrap());
+        let zoom = settings.of(crate::model::youtube()).zoom;
+        drop(settings);
+        for wv in self.live.values() {
+            let _ = wv.evaluate_script(&js);
+            crate::set_zoom(wv, zoom);
+        }
+        self.layout_all();
+    }
+
+    fn set_fullscreen(&mut self, wid: WindowId, on: bool) {
+        let w = self.wins.get_mut(&wid).unwrap();
+        w.fullscreen = on;
+        if wid == self.host {
+            // Screenhall's window also follows F11 and the other services.
+            let _ = self.sh.proxy.send_event(Ev::ApplyFullscreen);
+        } else {
+            w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
+        self.layout(wid);
+    }
+
+    /// The page in tab `id` entered or left fullscreen.
+    pub fn fullscreen(&mut self, id: u64, on: bool) {
+        // A tab behind another one has no say; Screenhall's own tab may be hidden with all of YouTube.
+        if let Some((wid, _)) = self.find(id).filter(|(wid, i)| self.wins[wid].tabs.active == *i) {
+            self.set_fullscreen(wid, on);
+        }
+    }
+
+    /// F11 in a window besides the host.
+    pub fn toggle_fullscreen(&mut self, id: u64) {
+        if let Some((wid, _)) = self.find(id) {
+            let on = !self.wins[&wid].fullscreen;
+            self.set_fullscreen(wid, on);
+        }
+    }
+
+    /// After the place or width of the tab list changed.
+    fn layout_all(&self) {
+        for &wid in self.wins.keys() {
+            self.layout(wid);
+            self.render_bar(wid);
+        }
+    }
+
+    pub fn layout(&self, wid: WindowId) {
+        let Some(w) = self.wins.get(&wid) else { return };
+        let sidebar = self.sidebar();
+        let _ = w.bar.set_bounds(bar_rect(w, sidebar));
+        let r = content_rect(w, sidebar);
+        for t in w.tabs.list.iter().filter(|t| self.floating != Some(t.id)) {
+            if let Some(wv) = self.live.get(&t.id) {
+                let _ = wv.set_bounds(r);
+            }
+        }
+    }
+
+    /// Writes tabs, positions and windows, unless last session's windows were not opened yet.
+    pub fn save(&self) {
+        if self.saved.is_none() {
+            self.write_session(0);
+        }
+    }
+
+    /// Screenhall quits: windows closed right before it (taskbar "Close all windows") open again too.
+    pub fn quit(&self) {
+        if self.saved.is_none() {
+            let ages: Vec<Option<f64>> = self.closed.iter().map(|c| c.at.map(|t| t.elapsed().as_secs_f64())).collect();
+            self.write_session(model::burst_len(&ages, BURST_GAP));
+        }
+    }
+
+    /// `reopening`: how many of the closed windows count as open.
+    fn write_session(&self, reopening: usize) {
+        let open = self.order.iter().filter_map(|wid| self.wins.get(wid)).map(|w| w.tabs.to_saved(window_bounds(w)));
+        let session = Session {
+            host: self.wins[&self.host].tabs.to_saved(None),
+            windows: self.closed[..reopening].iter().rev().map(|c| c.saved.clone()).chain(open).collect(),
+            closed: self.closed[reopening..].iter().map(|c| c.saved.clone()).collect(),
+        };
+        let _ = crate::model::save_json(&self.sh.dir.join("youtube.json"), &session);
+    }
+
+    /// What yt_page.js reports: a shortcut or a navigation.
+    pub fn page(&mut self, target: &Target, id: u64, key: Option<String>, nav: Option<String>) {
+        let Some((wid, i)) = self.find(id) else { return };
+        if let Some(url) = nav.filter(|u| model::allowed(u)) {
+            self.wins.get_mut(&wid).unwrap().tabs.list[i].url = url;
+            self.render_bar(wid); // the thumbnail follows the URL
+        }
+        if let Some(k) = key {
+            self.key(target, wid, &k);
+        }
+    }
+
+    pub fn handle(&mut self, target: &Target, ev: YtEv) {
+        match ev {
+            YtEv::Bar(wid, body) => {
+                if self.wins.contains_key(&wid) {
+                    if let Ok(cmd) = serde_json::from_str(&body) {
+                        self.bar_cmd(target, wid, cmd);
+                    }
+                }
+            }
+            YtEv::Title(id, title) => {
+                if let Some((wid, i)) = self.find(id) {
+                    let tab = &mut self.wins.get_mut(&wid).unwrap().tabs.list[i];
+                    tab.title = model::clean_title(&title);
+                    self.render_bar(wid);
+                }
+            }
+            YtEv::Open(from, url) => {
+                if let Some((wid, _)) = self.find(from) {
+                    self.wins.get_mut(&wid).unwrap().tabs.open_background(&url);
+                    self.render_bar(wid);
+                }
+            }
+            YtEv::State(id, json) => {
+                let Some((wid, i)) = self.find(id) else { return };
+                let Ok(s) = serde_json::from_str::<State>(&json) else { return };
+                let tab = &mut self.wins.get_mut(&wid).unwrap().tabs.list[i];
+                tab.time = s.t;
+                if model::allowed(&s.href) {
+                    tab.url = s.href;
+                }
+                if self.awake.contains(&id) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
+                    self.awake.remove(&id);
+                    if let Some(wv) = self.live.get(&id) {
+                        crate::suspend(wv);
+                    }
+                }
+            }
+            YtEv::Audio(id) => {
+                if let Some((wid, _)) = self.find(id) {
+                    self.render_bar(wid);
+                }
+            }
+            YtEv::Drop { tab, to, at } => {
+                let at = at.trim().parse::<f64>().map_or(usize::MAX, |n| n.max(0.0) as usize);
+                self.drop_on(tab, to, at);
+            }
+        }
+    }
+
+    /// Positions of every running tab (shown or playing in the background), then save.
+    pub fn tick(&self) {
+        let shown = self.wins.values().filter_map(|w| w.shown);
+        let running: HashSet<u64> = shown.chain(self.awake.iter().copied()).chain(self.floating).collect();
+        running.into_iter().for_each(|id| self.poll(id));
+        self.save();
+    }
+}
+
+fn window_bounds(w: &Win) -> Option<[f64; 4]> {
+    if w.fullscreen || w.window.is_maximized() {
+        return None;
+    }
+    let f = w.window.scale_factor();
+    let pos = w.window.outer_position().ok()?.to_logical::<f64>(f);
+    let size = w.window.inner_size().to_logical::<f64>(f);
+    Some([pos.x, pos.y, size.width, size.height])
+}
+
+fn clipboard_text() -> Option<String> {
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let read = || -> Option<String> {
+            let h: HANDLE = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+            Some(s)
+        };
+        let text = read();
+        let _ = CloseClipboard();
+        text
+    }
+}

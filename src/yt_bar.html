@@ -1,0 +1,302 @@
+<!doctype html>
+<html class="side">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    /* Matches YouTube's dark theme so bar and page read as one surface. */
+    --bg: #0f0f0f;
+    --hover: #272727;
+    --tab: #1e1e1e;
+    --tab-border: #333333;
+    --tab-hover: #2b2b2b;
+    --tab-active: #454545;
+    --text: #f1f1f1;
+    --text-dim: #b3b3b3;
+    --accent: #3ea6ff;
+    --error-bg: #3a1d1d;
+    --error-text: #ffb4ab;
+    --radius: 8px;
+    --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --ease: 120ms ease;
+  }
+  @media (prefers-reduced-motion: reduce) { :root { --ease: 0ms linear; } }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font: 13px/1 var(--font); user-select: none;
+  }
+  body { display: flex; align-items: center; gap: 6px; padding: 0 8px; position: relative; }
+  button {
+    font: inherit; color: var(--text-dim); background: transparent; border: 0; border-radius: var(--radius);
+    height: 30px; min-width: 30px; display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background var(--ease), color var(--ease);
+  }
+  button:hover { background: var(--hover); color: var(--text); }
+  button:active { background: var(--tab-active); }
+  button:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  /* Tabs and the + button share one row, so + always sits right after the last tab. */
+  #strip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; }
+  /* Tabs keep their width (title up to 240 px, full title as tooltip); overflow scrolls sideways:
+     mouse wheel, the arrow buttons (hold to keep scrolling) or the thin bar shown on hover. */
+  #tabs { flex: 0 1 auto; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; height: 38px; align-items: flex-start; padding-top: 4px; }
+  #tabs::-webkit-scrollbar { height: 4px; width: 4px; }
+  #tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: 2px; }
+  #tabs:hover::-webkit-scrollbar-thumb { background: #3f3f3f; }
+  #tabs::-webkit-scrollbar-thumb:hover { background: #575757; }
+  #new { flex: none; }
+  .tab {
+    flex: none; max-width: 240px; min-width: 72px; height: 30px; display: flex; align-items: center; gap: 4px;
+    padding: 0 4px 0 10px; border-radius: var(--radius); color: var(--text-dim);
+    background: var(--tab); border: 1px solid var(--tab-border); position: relative;
+    transition: background var(--ease), color var(--ease);
+  }
+  .tab:hover { background: var(--tab-hover); color: var(--text); }
+  .tab.active { background: var(--tab-active); border-color: #5c5c5c; color: #fff; font-weight: 600; }
+  /* Accent line: below the selected tab on top, left of it in the sidebar. */
+  .tab.active::before {
+    content: ""; position: absolute; background: var(--accent); border-radius: 2px;
+    left: 8px; right: 8px; bottom: -1px; height: 2px;
+  }
+  .tab.dragging { z-index: 1; transition: none; background: var(--tab-active); color: var(--text); }
+  .tab.detaching { opacity: .5; }
+  .tab .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.5; }
+  .tab .close { height: 22px; min-width: 22px; border-radius: 6px; visibility: hidden; }
+  .tab:hover .close, .tab.active .close { visibility: visible; }
+  .tab .close svg { width: 12px; height: 12px; }
+  .tab .close:hover, .tab .sound:hover { background: rgba(255, 255, 255, .16); }
+  .tab .sound { height: 22px; min-width: 22px; flex: none; border-radius: 6px; color: var(--accent); }
+  .tab .sound.muted { color: var(--error-text); }
+  .tab .sound svg { width: 14px; height: 14px; }
+  .thumb { display: none; }
+  #nav { display: flex; align-items: center; gap: 6px; flex: none; }
+  #collapse { display: none; }
+  #new.error { background: var(--error-bg); color: var(--error-text); }
+
+  /* Tab list on the left: the same page as a column, 240 px wide or 48 px when collapsed. */
+  .side body { flex-direction: column; align-items: stretch; padding: 6px; gap: 8px; border-right: 1px solid var(--tab-border); }
+  .side #collapse { display: inline-flex; }
+  .side #strip { flex-direction: column; align-items: stretch; min-height: 0; gap: 6px; }
+  .side #tabs { flex-direction: column; align-items: stretch; height: auto; min-height: 0; padding: 0; overflow: hidden auto; }
+  .side .tab { max-width: none; min-width: 0; height: 40px; padding: 0 4px 0 8px; gap: 8px; }
+  .side .tab.active::before { left: -1px; right: auto; top: 8px; bottom: 8px; width: 3px; height: auto; }
+  .side .thumb {
+    flex: none; width: 46px; height: 26px; border-radius: 4px; background: #383838 center/cover no-repeat;
+    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; text-transform: uppercase;
+  }
+  .side .tab:not(:hover, .active) .close { display: none; }
+  .side .sound + .close { margin-left: -6px; }
+  .side #settings { align-self: flex-start; }
+  .side #toast { left: 6px; right: 6px; top: auto; bottom: 6px; height: auto; padding: 8px 12px; line-height: 1.3; }
+  .collapsed #nav { flex-direction: column; gap: 2px; }
+  .collapsed .tab { padding: 0; justify-content: center; height: 32px; }
+  .collapsed .thumb { width: 31px; height: 22px; }
+  .collapsed .title, .collapsed .tab .close { display: none; }
+  .collapsed .tab .sound { position: absolute; right: 0; bottom: 0; height: 18px; min-width: 18px; padding: 0; background: rgba(0, 0, 0, .85); }
+  .collapsed .tab .sound svg { width: 12px; height: 12px; }
+  .collapsed #settings { align-self: center; }
+  .collapsed #toast { display: none; }
+  #grip { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
+  #grip::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background var(--ease); }
+  #grip:hover::after, #grip:active::after { background: var(--accent); }
+  .collapsed #grip { display: none; }
+  #toast {
+    position: absolute; right: 8px; top: 5px; height: 30px; padding: 0 12px; display: flex; align-items: center;
+    border-radius: var(--radius); background: var(--error-bg); color: var(--error-text);
+    opacity: 0; transform: translateY(-4px); pointer-events: none;
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+  #toast.show { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+</style>
+</head>
+<body>
+  <div id="nav">
+  <button id="collapse" title="Collapse or expand the tab list" aria-label="Collapse or expand the tab list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <button id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+  <button id="forward" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+  <button id="reload" title="Reload (F5)" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+  </div>
+  <div id="strip">
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button id="new" title="New tab (Ctrl+T) &#10;Right click: open YouTube link from clipboard" aria-label="New tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+  <button id="settings" title="Settings and closed windows" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="grip" role="separator" aria-orientation="vertical" aria-label="Resize the tab list" title="Drag to resize"></div>
+<script>
+  const send = (m) => window.ipc.postMessage(JSON.stringify(m));
+  const tabsEl = document.getElementById("tabs");
+  const toastEl = document.getElementById("toast");
+  const closeIcon = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const DETACH_PX = 30; // how far below/above the bar a tab must be dragged to become a window
+  const speaker = '<svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/>';
+  const soundIcon = speaker + '<path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+  const mutedIcon = speaker + '<path d="M22 9l-6 6M16 9l6 6"/></svg>';
+  let drag = null;
+  let shown = ""; // selected tab, tab count and layout of the last render
+
+  window.render = (data) => {
+    if (drag) { pending = data; return; } // never rebuild under the user's finger
+    const { tabs, active } = data;
+    document.documentElement.classList.toggle("collapsed", data.collapsed);
+    document.getElementById("collapse").setAttribute("aria-expanded", !data.collapsed);
+    const { scrollLeft, scrollTop } = tabsEl;
+    tabsEl.replaceChildren(...tabs.map((t, i) => tabEl(t, i, i === active)));
+    tabsEl.scrollLeft = scrollLeft;
+    tabsEl.scrollTop = scrollTop;
+    // Only follow the selection when it changed: titles and sound redraw the bar all the time.
+    const now = [tabs[active]?.id, tabs.length, data.collapsed].join();
+    if (now !== shown) tabsEl.children[active]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    shown = now;
+  };
+
+  const videoId = (url) => url.match(/(?:[?&]v=|\/shorts\/)([\w-]{11})/)?.[1];
+
+  let pending = null;
+
+  function tabEl(t, i, isActive) {
+    const el = document.createElement("div");
+    el.className = "tab" + (isActive ? " active" : "");
+    el.setAttribute("role", "tab");
+    el.setAttribute("aria-selected", isActive);
+    el.tabIndex = 0;
+    el.title = t.title;
+    const thumb = document.createElement("span");
+    thumb.className = "thumb";
+    const vid = videoId(t.url);
+    if (vid) thumb.style.backgroundImage = `url(https://i.ytimg.com/vi/${vid}/default.jpg)`;
+    else thumb.textContent = t.title.trim()[0] || "";
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = t.title;
+    const close = document.createElement("button");
+    close.className = "close";
+    close.innerHTML = closeIcon;
+    close.title = "Close (Ctrl+W)";
+    close.setAttribute("aria-label", "Close tab");
+    close.tabIndex = -1;
+    close.onpointerdown = (e) => e.stopPropagation();
+    close.onclick = (e) => { e.stopPropagation(); send({ cmd: "close", i }); };
+    el.append(thumb, title);
+    if (t.sound || t.muted) {
+      const sound = document.createElement("button");
+      sound.className = "sound" + (t.muted ? " muted" : "");
+      sound.innerHTML = t.muted ? mutedIcon : soundIcon;
+      sound.title = t.muted ? "Unmute tab" : "Mute tab";
+      sound.setAttribute("aria-label", sound.title);
+      sound.onpointerdown = (e) => e.stopPropagation();
+      sound.onkeydown = (e) => e.stopPropagation();
+      sound.onclick = (e) => { e.stopPropagation(); send({ cmd: "mute", i }); };
+      el.append(sound);
+    }
+    el.append(close);
+    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") send({ cmd: "activate", i }); };
+    el.onauxclick = (e) => { if (e.button === 1) send({ cmd: "close", i }); };
+    el.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      send({ cmd: "activate", i });
+      drag = { i, el, x: e.clientX, y: e.clientY, moved: false };
+      el.setPointerCapture(e.pointerId);
+    };
+    el.onpointermove = (e) => {
+      if (!drag || drag.el !== el) return;
+      const d = e.clientY - drag.y;
+      const inBar = e.clientX >= 0 && e.clientX <= innerWidth;
+      if (!drag.moved && Math.abs(d) < 5 && inBar) return;
+      drag.moved = true;
+      el.classList.add("dragging");
+      el.style.transform = `translateY(${d}px)`;
+      el.classList.toggle("detaching", outside(e));
+    };
+    el.onpointerup = el.onpointercancel = (e) => {
+      if (!drag || drag.el !== el) return;
+      const d = drag;
+      drag = null;
+      el.style.transform = "";
+      el.classList.remove("dragging", "detaching");
+      if (d.moved) {
+        if (outside(e)) send({ cmd: "detach", i: d.i, x: e.screenX, y: e.screenY });
+        else {
+          const to = dropIndex(e.clientY);
+          if (to !== d.i) send({ cmd: "move", from: d.i, to });
+        }
+      }
+      if (pending) { const p = pending; pending = null; render(p); }
+    };
+    return el;
+  }
+
+  const outside = (e) => e.clientX < -DETACH_PX || e.clientX > innerWidth + DETACH_PX;
+  // A tab's vertical centre in the list.
+  const centre = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.top + r.height / 2;
+  };
+
+  // The index whose slot the pointer is over, judged by the other tabs' centres.
+  function dropIndex(at) {
+    let to = 0;
+    [...tabsEl.children].forEach((c, j) => { if (at > centre(c)) to = j; });
+    return to;
+  }
+
+  // Where a tab dragged in from another window lands: before the first tab whose centre is past it.
+  window.insertIndex = (at) => [...tabsEl.children].filter((c) => at > centre(c)).length;
+
+  let toastTimer = 0;
+  window.toast = (msg) => {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    plus.classList.add("error"); // all there is room for in the collapsed sidebar
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.classList.remove("show"); plus.classList.remove("error"); }, 2500);
+  };
+
+  // The right edge resizes the list; the window follows live, the width is saved on release.
+  const grip = document.getElementById("grip");
+  const MIN = 160, MAX = 480;
+  let sizing = false, frame = 0;
+  const width = (e) => Math.round(Math.min(MAX, Math.max(MIN, e.clientX)));
+  grip.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    sizing = true;
+    grip.setPointerCapture(e.pointerId);
+  };
+  grip.onpointermove = (e) => {
+    if (!sizing || frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; send({ cmd: "width", width: width(e), done: false }); });
+  };
+  grip.onpointerup = grip.onpointercancel = (e) => {
+    if (!sizing) return;
+    sizing = false;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    send({ cmd: "width", width: width(e), done: true });
+  };
+
+  document.getElementById("collapse").onclick = () => send({ cmd: "collapse" });
+  document.getElementById("back").onclick = () => send({ cmd: "back" });
+  document.getElementById("forward").onclick = () => send({ cmd: "forward" });
+  document.getElementById("reload").onclick = () => send({ cmd: "reload" });
+  const plus = document.getElementById("new");
+  plus.onclick = () => send({ cmd: "new" });
+  plus.oncontextmenu = (e) => { e.preventDefault(); send({ cmd: "paste" }); };
+  document.getElementById("settings").onclick = () => send({ cmd: "settings" });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+
+  // The same tab shortcuts as inside the YouTube tabs, for when the bar has focus.
+  addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const key = k === "t" ? (e.shiftKey ? "reopen" : "new") : k === "w" ? "close"
+      : e.key === "Tab" ? (e.shiftKey ? "prev" : "next")
+      : e.key >= "1" && e.key <= "9" ? "tab" + e.key : null;
+    if (!key) return;
+    e.preventDefault();
+    send({ cmd: "key", key });
+  }, true);
+</script>
+</body>
+</html>

@@ -1,0 +1,532 @@
+//! The decisions Screenhall makes, without any window code, so they can be tested.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// What counts as "something is playing" on a service, as opposed to trailers and previews.
+/// media.js gets the name of the variant.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Long videos. The browse pages play trailers with sound.
+    Film,
+    /// Any video with sound.
+    Clips,
+    /// Any video outside the home page, which previews live channels.
+    Live,
+    /// YouTube's watch pages.
+    Watch,
+    Music,
+}
+
+pub struct Service {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    /// Domains (with their subdomains) that belong to the service.
+    pub hosts: &'static [&'static str],
+    /// Tile colour behind the icon (icons.rs), for icons with transparent parts.
+    pub tile: &'static str,
+    pub kind: Kind,
+    /// In the dock before the user chose anything.
+    pub on: bool,
+}
+
+const fn service(
+    id: &'static str,
+    name: &'static str,
+    url: &'static str,
+    hosts: &'static [&'static str],
+    tile: &'static str,
+    kind: Kind,
+    on: bool,
+) -> Service {
+    Service { id, name, url, hosts, tile, kind, on }
+}
+
+use Kind::*;
+pub const SERVICES: &[Service] = &[
+    service("netflix", "Netflix", "https://www.netflix.com/browse", &["netflix.com"], "#000", Film, true),
+    service("prime", "Prime Video", "https://www.primevideo.com/", &["primevideo.com", "amazon.de", "amazon.com"], "#000", Film, true),
+    service("disney", "Disney+", "https://www.disneyplus.com/home", &["disneyplus.com"], "#000", Film, true),
+    service("hbo", "HBO Max", "https://play.hbomax.com/", &["hbomax.com"], "#000", Film, true),
+    service("crunchyroll", "Crunchyroll", "https://www.crunchyroll.com/", &["crunchyroll.com"], "#fff", Film, true),
+    service("twitch", "Twitch", "https://www.twitch.tv/", &["twitch.tv"], "#fff", Live, true),
+    service("youtube", "YouTube", "https://www.youtube.com/", &["youtube.com", "youtu.be"], "#fff", Watch, true),
+    service("spotify", "Spotify", "https://open.spotify.com/", &["spotify.com"], "#000", Music, true),
+    service("appletv", "Apple TV", "https://tv.apple.com/", &["tv.apple.com"], "#1d1d1f", Film, false),
+    service("paramountplus", "Paramount+", "https://www.paramountplus.com/", &["paramountplus.com"], "#fff", Film, false),
+    service("wow", "WOW", "https://www.wowtv.de/", &["wowtv.de", "sky.de"], "#fff", Film, false),
+    service("rtl", "RTL+", "https://plus.rtl.de/", &["rtl.de"], "#000", Clips, false),
+    service("joyn", "Joyn", "https://www.joyn.de/", &["joyn.de"], "#000", Clips, false),
+    service("dazn", "DAZN", "https://www.dazn.com/", &["dazn.com"], "#0c161c", Clips, false),
+    service("ard", "ARD Mediathek", "https://www.ardmediathek.de/", &["ardmediathek.de", "ard.de"], "#fff", Clips, false),
+    service("zdf", "ZDF", "https://www.zdf.de/", &["zdf.de"], "#141e24", Clips, false),
+    service("arte", "ARTE", "https://www.arte.tv/", &["arte.tv"], "#fa481c", Clips, false),
+    service("plex", "Plex", "https://app.plex.tv/", &["plex.tv"], "#282a2d", Clips, false),
+    service("kick", "Kick", "https://kick.com/", &["kick.com"], "#141517", Live, false),
+    service("youtubemusic", "YouTube Music", "https://music.youtube.com/", &["youtube.com"], "#f03", Music, false),
+    service("soundcloud", "SoundCloud", "https://soundcloud.com/discover", &["soundcloud.com"], "#f50", Music, false),
+];
+
+/// YouTube is not a single page like the others but the tabs and windows in youtube.rs.
+pub fn youtube() -> usize {
+    index("youtube").unwrap()
+}
+
+pub fn index(id: &str) -> Option<usize> {
+    SERVICES.iter().position(|s| s.id == id)
+}
+
+/// "Continue with ..." popups that must open as real popups, because they answer their opener.
+const SIGN_IN_HOSTS: [&str; 3] = ["accounts.google.com", "appleid.apple.com", "facebook.com"];
+
+#[derive(Debug, PartialEq)]
+pub enum Popup {
+    SignIn,
+    Here,
+    External,
+}
+
+/// Where a link goes that a page wants to open in a new window.
+pub fn popup(service: &Service, url: &str) -> Popup {
+    // Sign-in scripts often open an empty window first and navigate it afterwards.
+    if url == "about:blank" {
+        return Popup::SignIn;
+    }
+    let Some(host) = host(url) else { return Popup::External };
+    if SIGN_IN_HOSTS.iter().any(|d| within(host, d)) {
+        Popup::SignIn
+    } else if service.hosts.iter().any(|d| within(host, d)) {
+        Popup::Here
+    } else {
+        Popup::External
+    }
+}
+
+fn within(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+fn host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    Some(host.split(':').next().unwrap_or(host))
+}
+
+/// What happens to a service that still plays when the user switches to another one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Away {
+    Pip,
+    Mini,
+    Sound,
+    Pause,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServiceSettings {
+    pub enabled: bool,
+    pub away: Away,
+    /// Percent.
+    pub zoom: u16,
+}
+
+impl ServiceSettings {
+    fn new(s: &Service) -> Self {
+        ServiceSettings { enabled: s.on, away: if s.kind == Music { Away::Mini } else { Away::Pip }, zoom: 100 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Hardware acceleration. The browser engine reads it once, so a change needs a restart.
+    pub gpu: bool,
+    pub services: BTreeMap<String, ServiceSettings>,
+    pub youtube: crate::yt_model::Settings,
+    /// Service ids in dock order; every service of the catalog, enabled or not.
+    pub order: Vec<String>,
+    pub dock: DockPlace,
+    pub float: Floating,
+}
+
+/// The side of Screenhall's window the dock sits at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockPlace {
+    pub edge: Edge,
+    /// Centre of the dock along its edge, 0.0 = left or top end, 1.0 = right or bottom end.
+    pub at: f64,
+}
+
+impl Default for DockPlace {
+    fn default() -> Self {
+        DockPlace { edge: Edge::Top, at: 0.5 }
+    }
+}
+
+impl DockPlace {
+    /// The edge nearest to a point of the window (logical pixels), and where along it the point is.
+    pub fn nearest(x: f64, y: f64, width: f64, height: f64) -> DockPlace {
+        let (x, y) = (x.clamp(0.0, width), y.clamp(0.0, height));
+        let distances = [(y, Edge::Top), (height - y, Edge::Bottom), (x, Edge::Left), (width - x, Edge::Right)];
+        let edge = distances.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+        let at = if edge.vertical() { y / height } else { x / width };
+        DockPlace { edge, at: if at.is_finite() { at } else { 0.5 } }
+    }
+
+    /// The dock's rectangle (x, y, width, height) in the window, for a dock `length` long along
+    /// the edge and `depth` deep into the window; it never sticks out of the window.
+    pub fn rect(self, length: f64, depth: f64, width: f64, height: f64) -> [f64; 4] {
+        let span = if self.edge.vertical() { height } else { width };
+        let length = length.min(span);
+        let start = (self.at * span - length / 2.0).clamp(0.0, span - length);
+        match self.edge {
+            Edge::Top => [start, 0.0, length, depth],
+            Edge::Bottom => [start, height - depth, length, depth],
+            Edge::Left => [0.0, start, depth, length],
+            Edge::Right => [width - depth, start, depth, length],
+        }
+    }
+}
+
+/// Where a small window (picture-in-picture or mini player) shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Where {
+    /// A window of its own, on top of other apps.
+    #[default]
+    Window,
+    /// Inside Screenhall's window, over the service on screen.
+    App,
+}
+
+/// The "picture" group is every service with video, the "music" group the music services.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Floating {
+    pub picture: Where,
+    pub music: Where,
+}
+
+impl Floating {
+    pub fn of(&self, i: usize) -> Where {
+        if SERVICES[i].kind == Music { self.music } else { self.picture }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { gpu: true, services: BTreeMap::new(), youtube: Default::default(), order: Vec::new(), dock: Default::default(), float: Default::default() }
+            .sanitized()
+    }
+}
+
+impl Settings {
+    /// Every service gets an entry and every value is in range.
+    pub fn sanitized(mut self) -> Self {
+        self.services.retain(|id, _| index(id).is_some());
+        for s in SERVICES {
+            let entry = self.services.entry(s.id.into()).or_insert_with(|| ServiceSettings::new(s));
+            entry.zoom = entry.zoom.clamp(50, 200);
+            if s.kind == Music && entry.away == Away::Pip {
+                entry.away = Away::Mini;
+            }
+        }
+        self.youtube = self.youtube.sanitized();
+        let mut order: Vec<String> = Vec::new();
+        for id in self.order.iter().map(String::as_str).chain(SERVICES.iter().map(|s| s.id)) {
+            if index(id).is_some() && !order.iter().any(|o| o == id) {
+                order.push(id.into());
+            }
+        }
+        self.order = order;
+        self.dock.at = if self.dock.at.is_finite() { self.dock.at.clamp(0.0, 1.0) } else { 0.5 };
+        self
+    }
+
+    pub fn of(&self, i: usize) -> &ServiceSettings {
+        &self.services[SERVICES[i].id]
+    }
+
+    /// The services in the dock, in its order.
+    pub fn dock(&self) -> Vec<usize> {
+        self.order.iter().filter_map(|id| index(id)).filter(|&i| self.of(i).enabled).collect()
+    }
+}
+
+/// What a page reports about its player (media.js).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Media {
+    pub playing: bool,
+    /// Not just a trailer or preview.
+    pub real: bool,
+    /// There is a picture to show in the small window.
+    pub video: bool,
+    pub title: String,
+    pub artist: String,
+    pub art: String,
+    /// Position and length in seconds; length 0 for live streams.
+    pub t: f64,
+    pub d: f64,
+    /// Width divided by height.
+    pub aspect: f64,
+    pub prev: bool,
+    pub next: bool,
+    pub seek: bool,
+}
+
+impl Media {
+    pub fn on(&self) -> bool {
+        self.playing && self.real
+    }
+}
+
+/// What to do with a service that is being left. `shown`: it is the view on screen; a background
+/// tab has no picture to show.
+pub fn leaving(media: Option<&Media>, away: Away, shown: bool) -> Option<Away> {
+    let m = media.filter(|m| m.on())?;
+    Some(if away == Away::Pip && !(shown && m.video) { Away::Mini } else { away })
+}
+
+/// How long the mouse has to rest at the edge before the dock opens. Without the wait it would
+/// pop up whenever the mouse crosses the zone on its way to the title bar or a page's menu.
+pub const DWELL: Duration = Duration::from_millis(150);
+/// How long the dock stays after the mouse left it.
+pub const LINGER: Duration = Duration::from_millis(350);
+
+#[derive(Default)]
+pub struct Hover {
+    open: bool,
+    /// Since when the mouse has been where it would change the state.
+    since: Option<Instant>,
+}
+
+impl Hover {
+    /// Feed one mouse sample. `Some(true)`: open the dock now, `Some(false)`: close it now.
+    pub fn step(&mut self, at_edge: bool, over_dock: bool, now: Instant) -> Option<bool> {
+        let (pending, wait) = if self.open { (!at_edge && !over_dock, LINGER) } else { (at_edge, DWELL) };
+        if !pending {
+            self.since = None;
+            return None;
+        }
+        if now.duration_since(*self.since.get_or_insert(now)) < wait {
+            return None;
+        }
+        self.since = None;
+        self.open = !self.open;
+        Some(self.open)
+    }
+}
+
+/// How long the handle (the hint that there is a dock) stays after the last mouse movement.
+pub const HANDLE_STAY: Duration = Duration::from_secs(6);
+
+/// Decides whether the handle is visible: while the mouse moves over Screenhall, and a while after.
+pub struct Handle {
+    last: (i32, i32),
+    moved: Instant,
+}
+
+impl Handle {
+    /// Starts visible, so a fresh window shows where the dock is.
+    pub fn new(now: Instant) -> Self {
+        Handle { last: (0, 0), moved: now }
+    }
+
+    pub fn step(&mut self, pos: (i32, i32), inside: bool, now: Instant) -> bool {
+        if inside && pos != self.last {
+            self.moved = now;
+        }
+        self.last = pos;
+        now.duration_since(self.moved) < HANDLE_STAY
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    /// Id of the service that was on screen.
+    pub service: String,
+    /// Where the picture-in-picture window was: x and y in pixels, width in logical pixels.
+    pub pip: Option<[f64; 3]>,
+    /// Where the mini player was.
+    pub mini: Option<[f64; 2]>,
+    /// Screenhall's window: x, y, width, height in logical pixels; None while maximized.
+    pub window: Option<[f64; 4]>,
+    pub maximized: bool,
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("SCREENHALL_DATA") {
+        return PathBuf::from(d);
+    }
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Screenhall")
+}
+
+pub fn load_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
+    let Ok(text) = std::fs::read_to_string(path) else { return T::default() };
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        // Keep the unreadable file: the next save would otherwise overwrite it for good.
+        let _ = std::fs::copy(path, path.with_extension("broken.json"));
+        T::default()
+    })
+}
+
+pub fn save_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(id: &str) -> &'static Service {
+        &SERVICES[index(id).unwrap()]
+    }
+
+    fn opened(t0: Instant) -> Hover {
+        let mut h = Hover::default();
+        h.step(true, false, t0);
+        assert_eq!(h.step(true, false, t0 + DWELL), Some(true));
+        h
+    }
+
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn passing_through_does_not_open() {
+        let (mut h, t) = (Hover::default(), Instant::now());
+        assert_eq!(h.step(true, false, t), None);
+        assert_eq!(h.step(false, false, t + ms(100)), None);
+        assert_eq!(h.step(true, false, t + ms(200)), None);
+    }
+
+    #[test]
+    fn resting_opens_once() {
+        let (mut h, t) = (Hover::default(), Instant::now());
+        assert_eq!(h.step(true, false, t), None);
+        assert_eq!(h.step(true, false, t + ms(150)), Some(true));
+        assert_eq!(h.step(true, false, t + ms(200)), None);
+    }
+
+    #[test]
+    fn leaving_closes_after_linger() {
+        let t0 = Instant::now();
+        let (mut h, t) = (opened(t0), t0 + ms(1000));
+        assert_eq!(h.step(false, false, t), None);
+        assert_eq!(h.step(false, false, t + ms(349)), None);
+        assert_eq!(h.step(false, false, t + ms(350)), Some(false));
+    }
+
+    #[test]
+    fn returning_keeps_it_open() {
+        let t0 = Instant::now();
+        let (mut h, t) = (opened(t0), t0 + ms(1000));
+        assert_eq!(h.step(false, false, t), None);
+        assert_eq!(h.step(false, true, t + ms(300)), None);
+        assert_eq!(h.step(false, false, t + ms(400)), None);
+        assert_eq!(h.step(false, false, t + ms(700)), None);
+    }
+
+    #[test]
+    fn handle_fades_without_movement_inside() {
+        let t = Instant::now();
+        let mut h = Handle::new(t);
+        assert!(h.step((5, 5), true, t + ms(1000)));
+        assert!(h.step((5, 5), true, t + ms(6999)), "6 s count from the last movement");
+        assert!(!h.step((5, 5), true, t + ms(7000)), "resting inside fades");
+        assert!(!h.step((900, 5), false, t + ms(8000)), "moving outside does not bring it back");
+        assert!(!h.step((900, 5), true, t + ms(8050)), "a window appearing under a resting mouse neither");
+        assert!(h.step((6, 5), true, t + ms(9000)));
+    }
+
+    #[test]
+    fn popup_rules() {
+        let (spotify, netflix) = (service("spotify"), service("netflix"));
+        assert_eq!(popup(spotify, "https://accounts.google.com/o/oauth2"), Popup::SignIn);
+        assert_eq!(popup(spotify, "https://appleid.apple.com/auth"), Popup::SignIn);
+        assert_eq!(popup(netflix, "about:blank"), Popup::SignIn);
+        assert_eq!(popup(netflix, "https://www.netflix.com/title/1"), Popup::Here);
+        assert_eq!(popup(netflix, "https://notnetflix.com/"), Popup::External);
+        assert_eq!(popup(spotify, "https://accounts.google.com.evil.example/"), Popup::External);
+        assert_eq!(popup(spotify, "https://accounts.google.com@evil.example/"), Popup::External);
+        assert_eq!(popup(spotify, "https://evil.example\\@accounts.google.com/"), Popup::External);
+    }
+
+    #[test]
+    fn catalog_is_consistent() {
+        for (i, s) in SERVICES.iter().enumerate() {
+            assert_eq!(index(s.id), Some(i), "{} is listed twice", s.id);
+            assert_eq!(popup(s, s.url), Popup::Here, "{}: url outside its own hosts", s.id);
+        }
+    }
+
+    #[test]
+    fn settings_fill_in_and_clamp() {
+        let json = r#"{"services":{"netflix":{"enabled":false,"away":"pause","zoom":900},"spotify":{"enabled":true,"away":"pip","zoom":100},"gone":{"enabled":true,"away":"pip","zoom":100}}}"#;
+        let s = serde_json::from_str::<Settings>(json).unwrap().sanitized();
+        assert!(s.gpu);
+        assert_eq!(s.services.len(), SERVICES.len());
+        assert_eq!(s.of(0), &ServiceSettings { enabled: false, away: Away::Pause, zoom: 200 });
+        assert_eq!(s.services["spotify"].away, Away::Mini, "music has no picture");
+        assert_eq!(s.dock().first(), index("prime").as_ref());
+        assert_eq!(Settings::default().dock().len(), 8);
+        assert_eq!(s.order.len(), SERVICES.len());
+
+        let json = r#"{"order":["spotify","gone","spotify","twitch"],"dock":{"edge":"left","at":7}}"#;
+        let s = serde_json::from_str::<Settings>(json).unwrap().sanitized();
+        assert_eq!(&s.order[..3], ["spotify", "twitch", "netflix"], "kept, deduplicated, the rest appended");
+        assert_eq!(s.dock().first(), index("spotify").as_ref());
+        assert_eq!(s.dock, DockPlace { edge: Edge::Left, at: 1.0 });
+    }
+
+    #[test]
+    fn dock_place() {
+        assert_eq!(DockPlace::nearest(500.0, 3.0, 1000.0, 600.0), DockPlace { edge: Edge::Top, at: 0.5 });
+        assert_eq!(DockPlace::nearest(990.0, 150.0, 1000.0, 600.0), DockPlace { edge: Edge::Right, at: 0.25 });
+        assert_eq!(DockPlace::nearest(-50.0, 900.0, 1000.0, 600.0).edge, Edge::Bottom, "outside the window");
+        let left = DockPlace { edge: Edge::Left, at: 0.0 };
+        assert_eq!(left.rect(200.0, 160.0, 1000.0, 600.0), [0.0, 0.0, 160.0, 200.0], "stays inside");
+        let bottom = DockPlace { edge: Edge::Bottom, at: 0.5 };
+        assert_eq!(bottom.rect(2000.0, 160.0, 1000.0, 600.0), [0.0, 440.0, 1000.0, 160.0], "too long: window width");
+        assert_eq!(DockPlace { edge: Edge::Right, at: 0.5 }.rect(200.0, 160.0, 1000.0, 600.0), [840.0, 200.0, 160.0, 200.0]);
+    }
+
+    #[test]
+    fn leaving_rules() {
+        let film = Media { playing: true, real: true, video: true, ..Default::default() };
+        assert_eq!(leaving(Some(&film), Away::Pip, true), Some(Away::Pip));
+        assert_eq!(leaving(Some(&film), Away::Pip, false), Some(Away::Mini), "background tab");
+        assert_eq!(leaving(Some(&Media { video: false, ..film.clone() }), Away::Pip, true), Some(Away::Mini));
+        assert_eq!(leaving(Some(&film), Away::Pause, true), Some(Away::Pause));
+        assert_eq!(leaving(Some(&Media { real: false, ..film.clone() }), Away::Pip, true), None, "trailer");
+        assert_eq!(leaving(Some(&Media { playing: false, ..film }), Away::Pip, true), None, "paused");
+        assert_eq!(leaving(None, Away::Pip, true), None);
+    }
+}

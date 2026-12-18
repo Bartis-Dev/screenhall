@@ -1,0 +1,1397 @@
+#![windows_subsystem = "windows"]
+// Screenhall: streaming services in one window, one WebView2 per service, with a dock to switch.
+// What still plays when the user switches goes into a small window (float.rs); a service that
+// does not play is suspended (TrySuspend). YouTube brings its own tabs and windows (youtube.rs).
+
+mod float;
+mod icons;
+mod instance;
+mod model;
+mod shortcut;
+mod update;
+mod youtube;
+mod yt_model;
+
+use float::{Mini, Pip};
+use model::{Away, DockPlace, Edge, Handle, Hover, Kind, Media, Popup, SERVICES, Session, Settings, Where};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+    window::{Fullscreen, ResizeDirection, Theme, Window, WindowBuilder, WindowId},
+};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, ICoreWebView2_3, ICoreWebView2_8,
+};
+use webview2_com::{AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, TrySuspendCompletedHandler};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F11, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetCursorPos, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WindowFromPoint,
+};
+use windows::core::{BOOL, Interface};
+use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use youtube::{Yt, YtEv};
+
+const BG: (u8, u8, u8, u8) = (9, 9, 11, 255);
+const PAGE_JS: &str = include_str!("page.js");
+const MEDIA_JS: &str = include_str!("media.js");
+const DOCK_HTML: &str = include_str!("dock.html");
+const SETTINGS_HTML: &str = include_str!("settings.html");
+/// Set for the process that takes over on "Restart now": wait until this one is gone.
+const WAIT_PID: &str = "SCREENHALL_WAIT_PID";
+/// Depth of the dock window into Screenhall's window, with room for magnified tiles and the
+/// name next to them: below or above at the top and bottom edges, beside them at the sides.
+const DOCK_DEPTH: f64 = 160.0;
+const DOCK_DEPTH_SIDE: f64 = 260.0;
+/// Width the dock needs per tile and besides the tiles, see dock.html.
+const DOCK_TILE: f64 = 64.0;
+const DOCK_EDGES: f64 = 113.0;
+/// The part of the dock window, from its edge, in which the mouse keeps it open.
+const DOCK_HOLD: f64 = 110.0;
+/// What opens the dock: this zone around the handle (length along the edge, depth) ...
+const ZONE: LogicalSize<f64> = LogicalSize::new(360.0, 20.0);
+/// ... and the outermost pixels along the dock's whole edge.
+const EDGE: f64 = 4.0;
+/// Size of the dock window (length, depth) while just the handle shows, so clicks beside it reach the service.
+/// A window region would do the same, but it makes a transparent window opaque.
+const HANDLE: LogicalSize<f64> = LogicalSize::new(140.0, 24.0);
+/// Slightly longer than the slide-out in dock.html.
+const DOCK_SLIDE: Duration = Duration::from_millis(300);
+const PLAYING_JS: &str = "[...document.querySelectorAll('video,audio')].some(v => !v.paused && !v.ended)";
+
+/// What the dock window shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Overlay {
+    Hidden,
+    Handle,
+    Open,
+}
+
+/// What Screenhall's window shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Service(usize),
+    Settings,
+}
+
+/// A page that can play something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Src {
+    Service(usize),
+    /// A YouTube tab.
+    Tab(u64),
+}
+
+type Target = EventLoopWindowTarget<Ev>;
+
+#[derive(Debug)]
+enum Ev {
+    /// Time to look at the mouse.
+    Mouse,
+    /// Time to check whether hidden services still play.
+    Tick,
+    /// From the dock: a service id, "settings" or "settings:<service id>" for a click, "move" when
+    /// the dock is dragged, "order:<ids>" for icons dragged into a new order.
+    Dock(String),
+    /// A service icon was downloaded.
+    Icons,
+    /// The dock finished sliding or fading.
+    DockSettled,
+    Page(Src, String),
+    Settings(String),
+    /// Something the settings page shows changed elsewhere.
+    SettingsChanged,
+    Mini(String),
+    Open(usize, String),
+    Playing(usize, bool),
+    Fullscreen(Src, bool),
+    ApplyFullscreen,
+    F11(Src),
+    Yt(YtEv),
+    /// A YouTube tab was closed.
+    Gone(u64),
+    Focus,
+    /// Result of a manual update check, for the settings page.
+    UpdateStatus(String),
+    /// An update was started: save and quit.
+    Quit,
+}
+
+/// Messages from the injected scripts (page.js, media.js, yt_page.js). The pages could send them,
+/// too, so nothing in here may do more than a click of the user would.
+#[derive(Deserialize)]
+struct PageMsg {
+    key: Option<String>,
+    nav: Option<String>,
+    media: Option<Media>,
+    pip: Option<String>,
+    /// The best icon the page declares (media.js).
+    icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MiniMsg {
+    cmd: String,
+    value: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+enum SettingsCmd {
+    Save { settings: Settings },
+    Reopen { i: usize },
+    Shortcut { kind: String, on: bool },
+    Reload { id: String },
+    Restart,
+    Close,
+    Update,
+}
+
+/// What every part of the app needs to create WebViews.
+struct Shared {
+    ctx: RefCell<WebContext>,
+    /// All WebViews of one profile must have the same browser arguments.
+    args: String,
+    proxy: EventLoopProxy<Ev>,
+    dir: PathBuf,
+    settings: RefCell<Settings>,
+}
+
+impl Shared {
+    fn save_settings(&self, s: &Settings) {
+        let _ = model::save_json(&self.dir.join("settings.json"), s);
+    }
+}
+
+struct App {
+    sh: Rc<Shared>,
+    window: Rc<Window>,
+    dock_window: Window,
+    dock: WebView,
+    overlay: Overlay,
+    /// The dock follows the mouse until the button is released.
+    moving: bool,
+    /// Where Screenhall's window was last, so a small window inside it can follow.
+    at: (i32, i32),
+    hover: Hover,
+    handle: Handle,
+    /// The services' pages; YouTube's place stays empty.
+    views: Vec<Option<WebView>>,
+    yt: Yt,
+    settings_view: Option<WebView>,
+    page: Option<Page>,
+    /// Hidden services that still play.
+    awake: HashSet<usize>,
+    /// Services whose page asked for fullscreen (the player's own button).
+    page_fullscreen: HashSet<usize>,
+    /// F11.
+    fullscreen: bool,
+    media: HashMap<Src, Media>,
+    /// What was started last. There is only one: starting something pauses what played before.
+    now: Option<Src>,
+    /// At most one of the two windows is open, and it belongs to `now`.
+    pip: Option<Pip>,
+    mini: Option<Mini>,
+    /// A browse page kept quiet because something else plays.
+    muted: Option<usize>,
+    session: Session,
+    /// Whether this process runs with hardware acceleration.
+    gpu: bool,
+    quit: bool,
+}
+
+fn logical_size(w: &Window) -> LogicalSize<f64> {
+    w.inner_size().to_logical(w.scale_factor())
+}
+
+fn fill(w: &Window) -> Rect {
+    Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: w.inner_size().into() }
+}
+
+/// Whether a saved window's title bar would land on a connected monitor.
+fn on_screen(target: &Target, x: f64, y: f64) -> bool {
+    target.available_monitors().any(|m| {
+        let f = m.scale_factor();
+        let p = m.position().to_logical::<f64>(f);
+        let s = m.size().to_logical::<f64>(f);
+        let (cx, cy) = (x + 100.0, y + 15.0);
+        cx >= p.x && cx < p.x + s.width && cy >= p.y && cy < p.y + s.height
+    })
+}
+
+/// JSON that may stand inside a script element.
+fn script_json(v: &serde_json::Value) -> String {
+    v.to_string().replace('<', "\\u003c")
+}
+
+fn media_script(i: usize) -> String {
+    let s = &SERVICES[i];
+    MEDIA_JS.replace("/*CFG*/ null", &serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind }).to_string())
+}
+
+/// Name, icon and the like of the given services, for the dock and the settings page.
+fn describe(dir: &Path, services: impl Iterator<Item = usize>) -> serde_json::Value {
+    let one = |i: usize| {
+        let s = &SERVICES[i];
+        serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind, "tile": s.tile, "icon": icons::url(dir, i).unwrap_or_default() })
+    };
+    services.map(one).collect()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn set_zoom(wv: &WebView, percent: u16) {
+    let _ = wv.zoom(percent as f64 / 100.0);
+}
+
+/// Freezes a hidden page. Windows trims its memory some seconds later.
+fn suspend(wv: &WebView) {
+    let Ok(core) = wv.webview().cast::<ICoreWebView2_3>() else { return };
+    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let _ = unsafe { core.TrySuspend(&handler) };
+}
+
+/// Reports the page's own fullscreen and F11, which WebView2 takes for itself.
+fn hook(wv: &WebView, src: Src, proxy: &EventLoopProxy<Ev>) {
+    let (p1, p2) = (proxy.clone(), proxy.clone());
+    let fullscreen = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(s) = sender {
+            let mut on = BOOL::default();
+            unsafe { s.ContainsFullScreenElement(&mut on)? };
+            let _ = p1.send_event(Ev::Fullscreen(src, on.as_bool()));
+        }
+        Ok(())
+    }));
+    let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut key, mut kind) = (0u32, COREWEBVIEW2_KEY_EVENT_KIND::default());
+        unsafe {
+            args.VirtualKey(&mut key)?;
+            args.KeyEventKind(&mut kind)?;
+            if key == VK_F11.0 as u32 && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                args.SetHandled(true)?;
+                let _ = p2.send_event(Ev::F11(src));
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe {
+        wv.webview().add_ContainsFullScreenElementChanged(&fullscreen, &mut token).expect("fullscreen handler");
+        wv.controller().add_AcceleratorKeyPressed(&keys, &mut token).expect("key handler");
+    }
+}
+
+impl App {
+    fn new(target: &Target, sh: Rc<Shared>) -> App {
+        let session: Session = model::load_json(&sh.dir.join("session.json"));
+        let mut wb = WindowBuilder::new()
+            .with_title("Screenhall")
+            .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+            .with_theme(Some(Theme::Dark))
+            .with_background_color(BG)
+            .with_maximized(session.maximized)
+            // A quarter of a 1920x1080 screen, so the window fits into one of its corners.
+            .with_min_inner_size(LogicalSize::new(960.0, 540.0));
+        wb = match session.window {
+            Some([x, y, w, h]) if on_screen(target, x, y) => wb.with_position(LogicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h)),
+            Some([_, _, w, h]) => wb.with_inner_size(LogicalSize::new(w, h)),
+            None => wb.with_inner_size(LogicalSize::new(1280.0, 760.0)),
+        };
+        let window = wb.build(target).expect("create window");
+        let window = Rc::new(window);
+        // A window of its own: a transparent WebView inside the main window would show the
+        // window's background, not the service's WebView behind it.
+        let dock_window = WindowBuilder::new()
+            .with_title("Screenhall dock")
+            .with_owner_window(window.hwnd())
+            .with_decorations(false)
+            .with_undecorated_shadow(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_skip_taskbar(true)
+            .with_focusable(false)
+            .with_visible(false)
+            .with_inner_size(LogicalSize::new(640.0, DOCK_DEPTH))
+            .build(target)
+            .expect("create dock window");
+        // After "Restart now" the browser process of the old Screenhall may need a moment to go, and
+        // until then WebView2 refuses other arguments for the same profile.
+        let mut tries = 0;
+        let dock = loop {
+            let p = sh.proxy.clone();
+            let built = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
+                .with_additional_browser_args(&sh.args)
+                .with_html(
+                    DOCK_HTML
+                        .replace("/*SERVICES*/ []", &script_json(&describe(&sh.dir, sh.settings.borrow().dock().into_iter())))
+                        .replace("/*EDGE*/ \"top\"", &serde_json::json!(sh.settings.borrow().dock.edge).to_string()),
+                )
+                .with_transparent(true)
+                .with_focused(false)
+                .with_ipc_handler(move |req| {
+                    let _ = p.send_event(Ev::Dock(req.body().clone()));
+                })
+                .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+                .build(&dock_window);
+            match built {
+                Ok(wv) => break wv,
+                Err(e) if tries == 40 => panic!("create dock: {e}"),
+                Err(_) => tries += 1,
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        let gpu = sh.settings.borrow().gpu;
+        let at = window.outer_position().map(|p| (p.x, p.y)).unwrap_or_default();
+        App {
+            yt: Yt::new(sh.clone(), window.clone()),
+            window,
+            dock_window,
+            dock,
+            overlay: Overlay::Hidden,
+            moving: false,
+            at,
+            hover: Hover::default(),
+            handle: Handle::new(Instant::now()),
+            views: SERVICES.iter().map(|_| None).collect(),
+            settings_view: None,
+            page: None,
+            awake: HashSet::new(),
+            page_fullscreen: HashSet::new(),
+            fullscreen: false,
+            media: HashMap::new(),
+            now: None,
+            pip: None,
+            mini: None,
+            muted: None,
+            session,
+            gpu,
+            quit: false,
+            sh,
+        }
+    }
+
+    /// The service the app was closed on, or the first one in the dock.
+    fn last_page(&self) -> Page {
+        let dock = self.sh.settings.borrow().dock();
+        let last = model::index(&self.session.service).filter(|i| dock.contains(i));
+        last.or(dock.first().copied()).map_or(Page::Settings, Page::Service)
+    }
+
+    fn build_view(&mut self, i: usize) {
+        let service = &SERVICES[i];
+        let (p1, p2) = (self.sh.proxy.clone(), self.sh.proxy.clone());
+        let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+            .with_additional_browser_args(&self.sh.args)
+            .with_url(service.url)
+            .with_initialization_script_for_main_only(PAGE_JS, true)
+            .with_initialization_script_for_main_only(media_script(i), true)
+            .with_background_color(BG)
+            .with_bounds(fill(&self.window))
+            .with_ipc_handler(move |req| {
+                let _ = p1.send_event(Ev::Page(Src::Service(i), req.body().clone()));
+            })
+            // Sign-in and payment hop across many hosts, so any https page may load. Links into
+            // other apps (store, desktop clients) are dropped.
+            .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("about:"))
+            .with_new_window_req_handler(move |url, _| match model::popup(service, &url) {
+                Popup::SignIn => NewWindowResponse::Allow,
+                Popup::Here => {
+                    let _ = p2.send_event(Ev::Open(i, url));
+                    NewWindowResponse::Deny
+                }
+                Popup::External => {
+                    open_external(&url);
+                    NewWindowResponse::Deny
+                }
+            })
+            .build_as_child(&*self.window)
+            .expect("create service view");
+        hook(&wv, Src::Service(i), &self.sh.proxy);
+        set_zoom(&wv, self.sh.settings.borrow().of(i).zoom);
+        self.views[i] = Some(wv);
+    }
+
+    fn view(&self, src: Src) -> Option<&WebView> {
+        match src {
+            Src::Service(i) => self.views[i].as_ref(),
+            Src::Tab(id) => self.yt.view(id),
+        }
+    }
+
+    /// The service in Screenhall's window a page belongs to. YouTube tabs in windows of their own
+    /// belong to none: they stay where they are when the user switches.
+    fn service_of(&self, src: Src) -> Option<usize> {
+        match src {
+            Src::Service(i) => Some(i),
+            Src::Tab(id) => self.yt.in_host(id).then(model::youtube),
+        }
+    }
+
+    fn on_screen(&self, src: Src) -> bool {
+        match src {
+            Src::Service(i) => self.page == Some(Page::Service(i)),
+            Src::Tab(id) => self.yt.is_shown(id) && self.yt.floating != Some(id),
+        }
+    }
+
+    /// Runs one of the commands of media.js.
+    fn command(&self, src: Src, name: &str, value: impl serde::Serialize) {
+        if let Some(wv) = self.view(src) {
+            let _ = wv.evaluate_script(&format!("window.__screenhall?.('{name}', {})", serde_json::to_string(&value).unwrap()));
+        }
+    }
+
+    fn go(&mut self, target: &Target, to: Page) {
+        if self.page != Some(to) {
+            match self.page {
+                Some(Page::Service(i)) => self.leave(target, i),
+                Some(Page::Settings) => self.settings_view = None,
+                None => {}
+            }
+        }
+        self.page = Some(to);
+        if let Page::Service(i) = to {
+            if self.small().and_then(|s| self.service_of(s)) == Some(i) {
+                self.close_small();
+            }
+            if i == model::youtube() {
+                self.yt.show(target);
+            } else {
+                if self.views[i].is_none() {
+                    self.build_view(i);
+                }
+                self.awake.remove(&i);
+                let wv = self.views[i].as_ref().unwrap();
+                let _ = wv.set_bounds(fill(&self.window));
+                let _ = wv.set_visible(true); // also resumes a suspended page
+                let _ = wv.focus();
+            }
+            self.session.service = SERVICES[i].id.into();
+            self.save_session();
+        }
+        self.apply_fullscreen();
+        self.update_mute();
+        let id = if let Page::Service(i) = to { SERVICES[i].id } else { "settings" };
+        let _ = self.dock.evaluate_script(&format!("setActive('{id}')"));
+    }
+
+    /// Hides a service. What it plays goes into a small window, plays on or stops, as set.
+    fn leave(&mut self, target: &Target, i: usize) {
+        let youtube = i == model::youtube();
+        let shown = if youtube { self.yt.shown().map(Src::Tab) } else { Some(Src::Service(i)) };
+        let away = self.sh.settings.borrow().of(i).away;
+        let src = self.now.filter(|&s| self.service_of(s) == Some(i));
+        let plan = src.and_then(|s| Some((s, model::leaving(self.media.get(&s), away, Some(s) == shown)?)));
+        match plan {
+            // Before it is hidden, so the picture never stops.
+            Some((s, Away::Pip)) => self.open_pip(target, s),
+            Some((s, Away::Pause)) => self.command(s, "pause", ()),
+            // A trailer would go on talking.
+            None => shown.into_iter().filter(|s| self.media.get(s).is_some_and(|m| m.playing)).for_each(|s| self.command(s, "pause", ())),
+            _ => {}
+        }
+        if youtube {
+            self.yt.hide();
+        } else if self.pip.as_ref().is_none_or(|p| p.src != Src::Service(i)) {
+            if let Some(wv) = &self.views[i] {
+                let _ = wv.set_visible(false);
+                self.awake.insert(i);
+                self.poll(i);
+            }
+        }
+        if let Some((s, Away::Mini)) = plan {
+            self.open_mini(target, s);
+        }
+    }
+
+    /// What the open small window shows or controls.
+    fn small(&self) -> Option<Src> {
+        self.pip.as_ref().map(|p| p.src).or(self.mini.as_ref().map(|m| m.src))
+    }
+
+    fn open_pip(&mut self, target: &Target, src: Src) {
+        self.close_small();
+        let (Some(i), Some(wv)) = (self.service_of(src), self.view(src)) else { return };
+        let aspect = self.media.get(&src).map_or(0.0, |m| m.aspect);
+        self.command(src, "pip", true);
+        let inside = self.sh.settings.borrow().float.of(i) == Where::App;
+        let pip = Pip::new(target, &self.window, inside, src, SERVICES[i].name, aspect, self.session.pip);
+        let _ = wv.reparent(pip.window.hwnd());
+        let _ = wv.set_bounds(fill(&pip.window));
+        if let Src::Tab(id) = src {
+            (self.yt.held, self.yt.floating) = (Some(id), Some(id));
+        }
+        self.pip = Some(pip);
+    }
+
+    fn open_mini(&mut self, target: &Target, src: Src) {
+        self.close_small();
+        let Some(i) = self.service_of(src) else { return };
+        let inside = self.sh.settings.borrow().float.of(i) == Where::App;
+        let mini = Mini::new(target, &self.window, inside, &self.sh, src, &icons::html(&self.sh.dir, i), self.session.mini);
+        if let Some(m) = self.media.get(&src) {
+            mini.render(m, SERVICES[i].name);
+        }
+        if let Src::Tab(id) = src {
+            self.yt.held = Some(id);
+        }
+        self.mini = Some(mini);
+    }
+
+    /// Closes the small window. A page in it goes back into Screenhall's window, hidden.
+    fn close_small(&mut self) {
+        self.remember_small();
+        self.mini = None;
+        if let Some(pip) = self.pip.take() {
+            self.command(pip.src, "pip", false);
+            match pip.src {
+                Src::Tab(_) => self.yt.land(),
+                Src::Service(i) => {
+                    if let Some(wv) = &self.views[i] {
+                        let _ = wv.set_visible(false);
+                        let _ = wv.reparent(self.window.hwnd());
+                        let _ = wv.set_bounds(fill(&self.window));
+                        self.awake.insert(i);
+                    }
+                }
+            }
+        }
+        self.yt.held = None;
+    }
+
+    fn remember_small(&mut self) {
+        // A place inside Screenhall's window means nothing for the next small window on top.
+        if let Some(p) = self.pip.as_ref().filter(|p| !p.inside) {
+            self.session.pip = p.spot();
+        }
+        if let Some(m) = self.mini.as_ref().filter(|m| !m.inside) {
+            self.session.mini = m.spot();
+        }
+        self.save_session();
+    }
+
+    /// Size and place of Screenhall's window, unless fullscreen (then the last ones stay).
+    fn remember_window(&mut self) {
+        let w = &self.window;
+        if w.fullscreen().is_some() || w.is_minimized() {
+            return;
+        }
+        self.session.maximized = w.is_maximized();
+        if !self.session.maximized {
+            let f = w.scale_factor();
+            if let (Ok(pos), size) = (w.outer_position(), w.inner_size().to_logical::<f64>(f)) {
+                let pos = pos.to_logical::<f64>(f);
+                self.session.window = Some([pos.x, pos.y, size.width, size.height]);
+            }
+        }
+    }
+
+    fn save_session(&self) {
+        let _ = model::save_json(&self.sh.dir.join("session.json"), &self.session);
+    }
+
+    /// A page reports what it plays.
+    fn report(&mut self, src: Src, m: Media) {
+        let was_on = self.media.get(&src).is_some_and(Media::on);
+        // Only a fresh start counts, so a page that is just being paused cannot take over again.
+        if m.on() && !was_on && self.now != Some(src) {
+            let old = self.now.replace(src);
+            // Two YouTube tabs may play at the same time, like in a browser; then the small
+            // window stays with the first one.
+            if let Some(old) = old.filter(|o| !matches!((o, src), (Src::Tab(_), Src::Tab(_)))) {
+                if self.small() == Some(old) {
+                    self.close_small();
+                }
+                self.command(old, "pause", ());
+            }
+        }
+        if let Some(mini) = self.mini.as_ref().filter(|x| x.src == src) {
+            let name = self.service_of(src).map_or("", |i| SERVICES[i].name);
+            mini.render(&m, name);
+        }
+        let on_changed = m.on() != was_on;
+        self.media.insert(src, m);
+        if on_changed {
+            self.update_mute();
+        }
+    }
+
+    /// While something plays in a small window or in the background, trailers on the browse pages
+    /// stay quiet.
+    fn update_mute(&mut self) {
+        let on = |s: &Src| self.media.get(s).is_some_and(Media::on);
+        let elsewhere = self.now.is_some_and(|s| on(&s) && !self.on_screen(s));
+        let mute = match self.page {
+            Some(Page::Service(i)) if elsewhere && SERVICES[i].kind == Kind::Film && !on(&Src::Service(i)) => Some(i),
+            _ => None,
+        };
+        let before = std::mem::replace(&mut self.muted, mute);
+        if before != mute {
+            for (i, muted) in [(before, false), (mute, true)] {
+                let Some(wv) = i.and_then(|i| self.views[i].as_ref()) else { continue };
+                if let Ok(core) = wv.webview().cast::<ICoreWebView2_8>() {
+                    let _ = unsafe { core.SetIsMuted(muted) };
+                }
+            }
+        }
+    }
+
+    /// A page is gone for good.
+    fn forget(&mut self, src: Src) {
+        if self.small() == Some(src) {
+            self.close_small();
+        }
+        self.media.remove(&src);
+        self.now = self.now.filter(|&s| s != src);
+        self.update_mute();
+    }
+
+    /// Asks a hidden service whether it still plays; the answer arrives as `Ev::Playing`.
+    fn poll(&self, i: usize) {
+        let Some(wv) = &self.views[i] else { return };
+        // Spotify's player element is not in the page, so the engine's audio state counts too.
+        let mut audible = BOOL::default();
+        if let Ok(core) = wv.webview().cast::<ICoreWebView2_8>() {
+            let _ = unsafe { core.IsDocumentPlayingAudio(&mut audible) };
+        }
+        let p = self.sh.proxy.clone();
+        let _ = wv.evaluate_script_with_callback(PLAYING_JS, move |r| {
+            let _ = p.send_event(Ev::Playing(i, audible.as_bool() || r == "true"));
+        });
+    }
+
+    fn apply_fullscreen(&mut self) {
+        let page = match self.page {
+            Some(Page::Service(i)) if i == model::youtube() => self.yt.host_fullscreen(),
+            Some(Page::Service(i)) => self.page_fullscreen.contains(&i),
+            _ => false,
+        };
+        let on = self.fullscreen || page;
+        if on != self.window.fullscreen().is_some() {
+            self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
+    }
+
+    /// The small window that lives inside Screenhall's window, if any.
+    fn inner_small(&self) -> Option<&Window> {
+        let pip = self.pip.as_ref().filter(|p| p.inside).map(|p| &p.window);
+        pip.or(self.mini.as_ref().filter(|m| m.inside).map(|m| &m.window))
+    }
+
+    /// Screenhall's window moved: the dock and a small window inside it come along.
+    fn moved(&mut self) {
+        // Minimizing "moves" the window far off screen; a small window inside must not follow.
+        if self.window.is_minimized() {
+            return;
+        }
+        let now = self.window.outer_position().map(|p| (p.x, p.y)).unwrap_or_default();
+        let (dx, dy) = (now.0 - self.at.0, now.1 - self.at.1);
+        self.at = now;
+        if let Some(w) = self.inner_small() {
+            float::follow(w, &self.window, dx, dy);
+        }
+        self.place_dock();
+    }
+
+    fn layout(&self, id: WindowId) {
+        if id == self.window.id() {
+            self.place_dock();
+            if let Some(w) = self.inner_small() {
+                float::follow(w, &self.window, 0, 0);
+            }
+            for (i, wv) in self.views.iter().enumerate() {
+                let floats = self.pip.as_ref().is_some_and(|p| p.src == Src::Service(i));
+                if let Some(wv) = wv.as_ref().filter(|_| !floats) {
+                    let _ = wv.set_bounds(fill(&self.window));
+                }
+            }
+            if let Some(wv) = &self.settings_view {
+                let _ = wv.set_bounds(fill(&self.window));
+            }
+        } else if let Some(p) = self.pip.as_ref().filter(|p| p.window.id() == id) {
+            if let Some(wv) = self.view(p.src) {
+                let _ = wv.set_bounds(fill(&p.window));
+            }
+        } else if let Some(m) = self.mini.as_ref().filter(|m| m.window.id() == id) {
+            let _ = m.view.set_bounds(fill(&m.window));
+        }
+        self.yt.layout(id);
+    }
+
+    /// The dock's length with all its tiles at full size; DockPlace::rect shortens it to the window.
+    fn dock_length(&self) -> f64 {
+        let tiles = self.sh.settings.borrow().dock().len() + 1;
+        tiles as f64 * DOCK_TILE + DOCK_EDGES
+    }
+
+    /// The dock window's rectangle in logical pixels of the main window, for the current state.
+    fn dock_rect(&self) -> [f64; 4] {
+        let place = self.sh.settings.borrow().dock;
+        let size = logical_size(&self.window);
+        let (length, depth) = match self.overlay {
+            Overlay::Handle => (HANDLE.width, HANDLE.height),
+            _ if place.edge.vertical() => (self.dock_length(), DOCK_DEPTH_SIDE),
+            _ => (self.dock_length(), DOCK_DEPTH),
+        };
+        place.rect(length, depth, size.width, size.height)
+    }
+
+    fn mouse(&mut self) {
+        if let Some(pip) = &mut self.pip {
+            pip.settle(self.media.get(&pip.src).map_or(0.0, |m| m.aspect));
+        }
+        let mut p = POINT::default();
+        if self.window.is_minimized() || unsafe { GetCursorPos(&mut p) }.is_err() {
+            return;
+        }
+        let Ok(origin) = self.window.inner_position() else { return };
+        let (size, f) = (self.window.inner_size(), self.window.scale_factor());
+        let (x, y) = ((p.x - origin.x) as f64 / f, (p.y - origin.y) as f64 / f);
+        let (width, height) = (size.width as f64 / f, size.height as f64 / f);
+        if self.moving {
+            return self.move_dock(x, y, width, height);
+        }
+        let place = self.sh.settings.borrow().dock;
+        // The mouse measured along the dock's edge and from it into the window.
+        let (along, across, span) = match place.edge {
+            Edge::Top => (x, y, width),
+            Edge::Bottom => (x, height - y, width),
+            Edge::Left => (y, x, height),
+            Edge::Right => (y, width - x, height),
+        };
+        let centre = place.at * span;
+        let near = |area: LogicalSize<f64>| {
+            let half = area.width.min(span) / 2.0;
+            across >= 0.0 && across < area.height && (along - centre.clamp(half, span - half)).abs() < half
+        };
+
+        let inside = x >= 0.0 && x < width && y >= 0.0 && y < height && {
+            // Another app may cover that spot.
+            let root = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) };
+            root == HWND(self.window.hwnd() as _) || root == HWND(self.dock_window.hwnd() as _)
+        };
+        let now = Instant::now();
+        let hint = self.handle.step((p.x, p.y), inside, now);
+        let open = self.overlay == Overlay::Open;
+        let over_dock = open && near(LogicalSize::new(self.dock_length(), DOCK_HOLD));
+        // YouTube's tab list lies under a zone at the left; there only the very edge opens the dock.
+        let tabs_below = place.edge == Edge::Left && self.page == Some(Page::Service(model::youtube()));
+        let zone = if tabs_below { LogicalSize::new(ZONE.width, EDGE) } else { ZONE };
+        let open = self.hover.step(inside && (across < EDGE || near(zone)), over_dock, now).unwrap_or(open);
+        self.show_overlay(if open { Overlay::Open } else if hint { Overlay::Handle } else { Overlay::Hidden });
+    }
+
+    /// The dock is dragged: it snaps to the edge nearest to the mouse, until the button is released.
+    fn move_dock(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+        // Both buttons, because GetAsyncKeyState sees the physical ones and they may be swapped.
+        if !down(VK_LBUTTON) && !down(VK_RBUTTON) {
+            self.moving = false;
+            self.sh.save_settings(&self.sh.settings.borrow());
+            let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+            return;
+        }
+        let to = DockPlace::nearest(x, y, width, height);
+        let old = std::mem::replace(&mut self.sh.settings.borrow_mut().dock, to);
+        if old != to {
+            self.dock_moved(old.edge);
+        }
+    }
+
+    /// After the dock's place changed: a new edge also turns the dock's layout.
+    fn dock_moved(&self, old: Edge) {
+        let edge = self.sh.settings.borrow().dock.edge;
+        if edge != old {
+            let _ = self.dock.evaluate_script(&format!("setEdge({})", serde_json::json!(edge)));
+        }
+        self.place_dock();
+    }
+
+    /// The dock's icons anew: other services, another order or new logos.
+    fn refresh_dock(&self) {
+        let dock = self.sh.settings.borrow().dock();
+        let _ = self.dock.evaluate_script(&format!("setServices({})", describe(&self.sh.dir, dock.into_iter())));
+        self.place_dock();
+    }
+
+    /// Icons dragged into a new order; the services not in the dock keep their places behind them.
+    fn reorder(&mut self, ids: &str) {
+        let mut s = self.sh.settings.borrow_mut();
+        let moved: Vec<String> = ids.split(',').filter(|id| model::index(id).is_some()).map(String::from).collect();
+        let rest = s.order.iter().filter(|id| !moved.contains(id)).cloned();
+        s.order = moved.iter().cloned().chain(rest).collect();
+        *s = std::mem::take(&mut *s).sanitized();
+        self.sh.save_settings(&s);
+        drop(s);
+        self.refresh_dock();
+        let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+    }
+
+    fn show_overlay(&mut self, to: Overlay) {
+        let from = std::mem::replace(&mut self.overlay, to);
+        if from == to {
+            return;
+        }
+        let state = match to {
+            Overlay::Hidden => "",
+            Overlay::Handle => "hint",
+            Overlay::Open => "open",
+        };
+        let _ = self.dock.evaluate_script(&format!("setState('{state}')"));
+        if to == Overlay::Open || from == Overlay::Hidden {
+            self.place_dock();
+        } else {
+            // The window shrinks or goes only after the animation.
+            let p = self.sh.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(DOCK_SLIDE);
+                let _ = p.send_event(Ev::DockSettled);
+            });
+        }
+    }
+
+    /// Gives the dock window the place, size and visibility its state needs. Not through tao: its
+    /// `set_visible` activates the window, and then the player no longer gets any keys.
+    fn place_dock(&self) {
+        let Ok(origin) = self.window.inner_position() else { return };
+        let f = self.window.scale_factor();
+        let [x, y, w, h] = self.dock_rect().map(|v| (v * f).round() as i32);
+        let show = if self.overlay == Overlay::Hidden { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
+        // The handle is only a hint: clicks go through it to the page below. The mouse itself is
+        // watched with GetCursorPos, which still sees it.
+        click_through(&self.dock_window, self.overlay != Overlay::Open);
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER | show;
+        let _ = unsafe { SetWindowPos(HWND(self.dock_window.hwnd() as _), None, origin.x + x, origin.y + y, w, h, flags) };
+    }
+
+    /// Opens the settings page. `tab`: the service whose settings to show.
+    fn open_settings(&mut self, target: &Target, tab: Option<&str>) {
+        self.go(target, Page::Settings);
+        if self.settings_view.is_none() {
+            let p = self.sh.proxy.clone();
+            let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+                .with_additional_browser_args(&self.sh.args)
+                .with_html(SETTINGS_HTML)
+                .with_background_color(BG)
+                .with_bounds(fill(&self.window))
+                .with_ipc_handler(move |req| {
+                    let _ = p.send_event(Ev::Settings(req.body().clone()));
+                })
+                .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+                .build_as_child(&*self.window)
+                .expect("create settings page");
+            self.settings_view = Some(wv);
+        }
+        self.render_settings(tab.or(Some("general")));
+        if let Some(wv) = &self.settings_view {
+            let _ = wv.focus();
+        }
+    }
+
+    /// `tab`: None keeps the one that is open.
+    fn render_settings(&self, tab: Option<&str>) {
+        let Some(wv) = &self.settings_view else { return };
+        let data = serde_json::json!({
+            "settings": &*self.sh.settings.borrow(),
+            "services": describe(&self.sh.dir, self.sh.settings.borrow().order.iter().filter_map(|id| model::index(id))),
+            "qualities": yt_model::QUALITIES,
+            "closed": self.yt.closed_titles(),
+            "shell": { "startmenu": shortcut::exists("startmenu"), "autostart": shortcut::exists("autostart") },
+            "gpu": self.gpu,
+            "version": env!("CARGO_PKG_VERSION"),
+        });
+        let _ = wv.evaluate_script(&format!("render({data}, {})", serde_json::json!(tab)));
+    }
+
+    fn settings_cmd(&mut self, target: &Target, cmd: SettingsCmd) {
+        match cmd {
+            SettingsCmd::Save { settings } => self.change_settings(settings.sanitized()),
+            SettingsCmd::Reopen { i } => {
+                self.go(target, Page::Service(model::youtube()));
+                self.yt.reopen(target, i);
+            }
+            SettingsCmd::Shortcut { kind, on } => {
+                // The page re-renders from the files, so a failed switch flips back.
+                let result = shortcut::set(&kind, on);
+                self.render_settings(None);
+                if let (Err(e), Some(wv)) = (result, &self.settings_view) {
+                    let _ = wv.evaluate_script(&format!("showError({})", serde_json::json!(format!("Could not change the entry: {e}"))));
+                }
+            }
+            SettingsCmd::Reload { id } => {
+                if let Some(i) = model::index(&id) {
+                    self.go(target, Page::Service(i));
+                    if i == model::youtube() {
+                        self.yt.reload();
+                    } else if let Some(wv) = &self.views[i] {
+                        let _ = wv.load_url(SERVICES[i].url);
+                    }
+                }
+            }
+            SettingsCmd::Restart => {
+                if let Ok(exe) = std::env::current_exe() {
+                    if std::process::Command::new(exe).env(WAIT_PID, std::process::id().to_string()).spawn().is_ok() {
+                        self.quit = true;
+                    }
+                }
+            }
+            SettingsCmd::Close => {
+                let last = self.last_page();
+                self.go(target, last);
+            }
+            SettingsCmd::Update => {
+                let (dir, proxy) = (self.sh.dir.clone(), self.sh.proxy.clone());
+                std::thread::spawn(move || run_update(&dir, &proxy, true));
+            }
+        }
+    }
+
+    fn change_settings(&mut self, new: Settings) {
+        self.sh.save_settings(&new);
+        let dock = new.dock();
+        let old = self.sh.settings.replace(new);
+        if old.dock() != dock {
+            self.refresh_dock();
+        }
+        if old.dock != self.sh.settings.borrow().dock {
+            self.dock_moved(old.dock.edge);
+        }
+        for i in 0..SERVICES.len() {
+            if !dock.contains(&i) {
+                self.unload(i);
+            } else if let Some(wv) = &self.views[i] {
+                set_zoom(wv, self.sh.settings.borrow().of(i).zoom);
+            }
+        }
+        if old.youtube != self.sh.settings.borrow().youtube || old.of(model::youtube()) != self.sh.settings.borrow().of(model::youtube()) {
+            self.yt.settings_changed();
+        }
+    }
+
+    /// A service taken out of the dock gives its memory back.
+    fn unload(&mut self, i: usize) {
+        if self.small().and_then(|s| self.service_of(s)) == Some(i) {
+            self.close_small();
+        }
+        if i == model::youtube() {
+            self.yt.unload();
+        } else if self.views[i].take().is_some() {
+            self.awake.remove(&i);
+            self.page_fullscreen.remove(&i);
+            self.forget(Src::Service(i));
+        }
+    }
+
+    fn pip_cmd(&mut self, target: &Target, src: Src, cmd: &str) {
+        let Some(pip) = self.pip.as_mut().filter(|p| p.src == src) else { return };
+        match cmd {
+            "drag" => {
+                let _ = pip.window.drag_window();
+            }
+            "resize" => {
+                pip.sizing = true;
+                let _ = pip.window.drag_resize_window(ResizeDirection::SouthEast);
+            }
+            "open" => self.open_src(target, src),
+            "sound" => self.open_mini(target, src),
+            "close" => {
+                self.command(src, "pause", ());
+                self.close_small();
+            }
+            _ => {}
+        }
+    }
+
+    /// Back to the service, from a small window.
+    fn open_src(&mut self, target: &Target, src: Src) {
+        if let Src::Tab(id) = src {
+            self.yt.select(id);
+        }
+        if let Some(i) = self.service_of(src) {
+            self.go(target, Page::Service(i));
+            self.window.set_minimized(false);
+            self.window.set_focus();
+        }
+    }
+
+    fn mini_cmd(&mut self, target: &Target, msg: MiniMsg) {
+        let Some(mini) = &self.mini else { return };
+        match msg.cmd.as_str() {
+            "drag" => {
+                let _ = mini.window.drag_window();
+            }
+            "open" => self.open_src(target, mini.src),
+            "close" => self.close_small(),
+            cmd @ ("toggle" | "prev" | "next" | "seek") => self.command(mini.src, cmd, msg.value),
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, target: &Target, ev: Ev) {
+        match ev {
+            Ev::Mouse => self.mouse(),
+            Ev::Tick => {
+                self.awake.iter().for_each(|&i| self.poll(i));
+                self.yt.tick();
+            }
+            Ev::Dock(id) if id == "move" => self.moving = true,
+            Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
+            Ev::Icons => {
+                self.refresh_dock();
+                self.render_settings(None);
+            }
+            Ev::Dock(id) => match id.strip_prefix("settings") {
+                Some(tab) => {
+                    self.open_settings(target, tab.strip_prefix(':'));
+                    self.window.set_minimized(false);
+                    self.window.set_focus();
+                }
+                None => {
+                    if let Some(i) = model::index(&id) {
+                        self.go(target, Page::Service(i));
+                    }
+                }
+            },
+            Ev::DockSettled => self.place_dock(),
+            Ev::Page(src, body) => {
+                // A message that was under way when its page was closed.
+                if self.view(src).is_none() {
+                    return;
+                }
+                dev_log(&self.sh.dir, &format!("{src:?}: {body}"));
+                let Ok(msg) = serde_json::from_str::<PageMsg>(&body) else { return };
+                if let Some(m) = msg.media {
+                    // A page in the small window loaded anew: it has to show the video alone again.
+                    if m == Media::default() && self.pip.as_ref().is_some_and(|p| p.src == src) {
+                        self.command(src, "pip", true);
+                    }
+                    self.report(src, m);
+                }
+                // A key press can only come from the page on screen; any other page that sends
+                // one is not the user.
+                let key = msg.key.filter(|_| self.on_screen(src));
+                if let (Some(url), Some(i)) = (msg.icon, self.service_of(src)) {
+                    let p = self.sh.proxy.clone();
+                    icons::fetch_declared(self.sh.dir.clone(), i, url, move || {
+                        let _ = p.send_event(Ev::Icons);
+                    });
+                }
+                if let Some(cmd) = msg.pip {
+                    self.pip_cmd(target, src, &cmd);
+                }
+                match src {
+                    Src::Tab(id) => self.yt.page(target, id, key, msg.nav),
+                    Src::Service(_) => {
+                        let place = key.and_then(|k| k.parse::<usize>().ok()?.checked_sub(1));
+                        let service = place.and_then(|n| self.sh.settings.borrow().dock().get(n).copied());
+                        if let Some(i) = service {
+                            self.go(target, Page::Service(i));
+                        }
+                    }
+                }
+            }
+            Ev::Settings(body) => {
+                if let Ok(cmd) = serde_json::from_str(&body) {
+                    self.settings_cmd(target, cmd);
+                }
+            }
+            Ev::SettingsChanged => self.render_settings(None),
+            Ev::UpdateStatus(msg) => {
+                if let Some(wv) = &self.settings_view {
+                    let _ = wv.evaluate_script(&format!("showUpdate({})", serde_json::json!(msg)));
+                }
+            }
+            Ev::Quit => self.quit = true,
+            Ev::Mini(body) => {
+                if let Ok(msg) = serde_json::from_str(&body) {
+                    self.mini_cmd(target, msg);
+                }
+            }
+            Ev::Open(i, url) => {
+                if let Some(wv) = &self.views[i] {
+                    let _ = wv.load_url(&url);
+                }
+            }
+            Ev::Playing(i, playing) => {
+                let playing = playing || self.media.get(&Src::Service(i)).is_some_and(|m| m.playing);
+                if !playing && self.small() != Some(Src::Service(i)) && self.awake.remove(&i) {
+                    if let Some(wv) = &self.views[i] {
+                        suspend(wv);
+                    }
+                }
+            }
+            Ev::Fullscreen(Src::Service(i), on) => {
+                if on {
+                    self.page_fullscreen.insert(i);
+                } else {
+                    self.page_fullscreen.remove(&i);
+                }
+                self.apply_fullscreen();
+            }
+            Ev::Fullscreen(Src::Tab(id), on) => self.yt.fullscreen(id, on),
+            Ev::ApplyFullscreen => self.apply_fullscreen(),
+            Ev::F11(src) if self.service_of(src).is_some() => {
+                self.fullscreen = !self.fullscreen;
+                self.apply_fullscreen();
+            }
+            Ev::F11(Src::Tab(id)) => self.yt.toggle_fullscreen(id),
+            Ev::F11(_) => {}
+            Ev::Yt(ev) => self.yt.handle(target, ev),
+            Ev::Gone(id) => self.forget(Src::Tab(id)),
+            Ev::Focus => {
+                self.window.set_minimized(false);
+                self.window.set_focus();
+            }
+        }
+    }
+
+    /// Gives the keyboard to what is on screen.
+    fn focus_page(&self) {
+        let view = match self.page {
+            Some(Page::Service(i)) if i == model::youtube() => self.yt.shown().and_then(|id| self.yt.view(id)),
+            Some(Page::Service(i)) => self.views[i].as_ref(),
+            Some(Page::Settings) => self.settings_view.as_ref(),
+            None => None,
+        };
+        if let Some(wv) = view {
+            let _ = wv.focus();
+        }
+    }
+}
+
+/// Lets clicks pass through a window. Not tao's `set_ignore_cursor_events`: the layered style it
+/// sets hides a window that never got an opacity.
+fn click_through(w: &Window, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let hwnd = HWND(w.hwnd() as _);
+    let flags = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = if on { style | flags } else { style & !flags };
+        if want != style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            if on {
+                let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+    }
+}
+
+fn open_external(url: &str) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let _ = std::process::Command::new(format!(r"{windir}\System32\rundll32.exe")).args(["url.dll,FileProtocolHandler", url]).spawn();
+    }
+}
+
+/// A panic shows a message box and writes crash.log; the app has no console to print to.
+fn crash_dialog(dir: PathBuf) {
+    std::panic::set_hook(Box::new(move |info| {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let _ = std::fs::write(dir.join("crash.log"), info.to_string());
+        let text = format!(
+            "Screenhall stopped because of an error:\n\n{info}\n\nIf this happens at start, the Microsoft Edge WebView2 runtime may be missing:\nhttps://developer.microsoft.com/microsoft-edge/webview2/\n\nDetails: {}",
+            dir.join("crash.log").display()
+        );
+        unsafe { MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("Screenhall"), MB_ICONERROR) };
+    }));
+}
+
+/// With SCREENHALL_LOG set, every message of the pages goes to debug.log in the data folder.
+fn dev_log(dir: &Path, line: &str) {
+    use std::io::Write;
+    if std::env::var_os("SCREENHALL_LOG").is_none() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("debug.log")) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Asks GitHub for a newer Screenhall (at most once a day unless `force`, the settings button) and
+/// offers to install it. The setup or the new portable exe starts Screenhall again.
+fn run_update(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // The check at start and the settings button must not download into the same file at once.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        if force {
+            let _ = proxy.send_event(Ev::UpdateStatus("Already checking for updates.".into()));
+        }
+        return;
+    }
+    run_update_once(dir, proxy, force);
+    RUNNING.store(false, Ordering::SeqCst);
+}
+
+fn run_update_once(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
+    let status = match update::check(dir, force) {
+        Ok(Some(v)) => {
+            let question = format!(
+                "Screenhall {v} is available (you have {}).\n\nUpdate now? Screenhall closes and opens again where you left off.",
+                update::CURRENT
+            );
+            if !update::ask(&question) {
+                format!("Screenhall {v} is available.")
+            } else {
+                match update::download(&v).and_then(update::Staged::launch) {
+                    Ok(()) => {
+                        let _ = proxy.send_event(Ev::Quit);
+                        return;
+                    }
+                    Err(e) => {
+                        update::tell(&e);
+                        e
+                    }
+                }
+            }
+        }
+        Ok(None) => format!("Screenhall {} is up to date.", update::CURRENT),
+        Err(e) => e,
+    };
+    if force {
+        let _ = proxy.send_event(Ev::UpdateStatus(status));
+    }
+}
+
+/// Sends an event again and again until the app is gone.
+fn every(pause: Duration, proxy: EventLoopProxy<Ev>, ev: fn() -> Ev) {
+    std::thread::spawn(move || {
+        while proxy.send_event(ev()).is_ok() {
+            std::thread::sleep(pause);
+        }
+    });
+}
+
+/// "Restart now" starts the new process while the old one is still quitting.
+fn wait_for_old() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    let Some(pid) = std::env::var(WAIT_PID).ok().and_then(|p| p.parse::<u32>().ok()) else { return };
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
+        }
+        // Child processes inherit the environment; they must not wait again.
+        std::env::remove_var(WAIT_PID);
+    }
+}
+
+/// wry's own arguments, which are lost as soon as any are given, plus Screenhall's.
+fn browser_args(gpu: bool) -> String {
+    let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required".to_string();
+    if !gpu {
+        args.push_str(" --disable-gpu");
+    }
+    // For tests: lets a debugger on this machine look into the pages, without any sound.
+    if let Some(port) = std::env::var("SCREENHALL_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+        args.push_str(&format!(" --remote-debugging-port={port} --mute-audio"));
+    }
+    args
+}
+
+fn main() {
+    wait_for_old();
+    update::after_update();
+    let dir = model::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    crash_dialog(dir.clone());
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let p = proxy.clone();
+    if !instance::claim(&dir, move || {
+        let _ = p.send_event(Ev::Focus);
+    }) {
+        return;
+    }
+
+    let settings = model::load_json::<Settings>(&dir.join("settings.json")).sanitized();
+    let shared = Rc::new(Shared {
+        ctx: RefCell::new(WebContext::new(Some(dir.join("webview")))),
+        args: browser_args(settings.gpu),
+        proxy: proxy.clone(),
+        dir,
+        settings: RefCell::new(settings),
+    });
+    let mut app = App::new(&event_loop, shared);
+    match app.last_page() {
+        Page::Settings => app.open_settings(&event_loop, None),
+        page => app.go(&event_loop, page),
+    }
+    let p = proxy.clone();
+    icons::fetch_missing(app.sh.dir.clone(), move || {
+        let _ = p.send_event(Ev::Icons);
+    });
+    let (dir, p) = (app.sh.dir.clone(), proxy.clone());
+    std::thread::spawn(move || run_update(&dir, &p, false));
+    every(Duration::from_millis(50), proxy.clone(), || Ev::Mouse);
+    every(Duration::from_secs(5), proxy, || Ev::Tick);
+
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(ev) => app.handle(target, ev),
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } => app.layout(window_id),
+            // Windows gives the keyboard to the frame, at the start as well as after Alt+Tab.
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } if window_id == app.window.id() => app.focus_page(),
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == app.window.id() => app.moved(),
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                if window_id == app.window.id() {
+                    app.quit = true;
+                } else if app.pip.as_ref().is_some_and(|p| p.window.id() == window_id) {
+                    if let Some(src) = app.small() {
+                        app.command(src, "pause", ());
+                    }
+                    app.close_small();
+                } else if app.mini.as_ref().is_some_and(|m| m.window.id() == window_id) {
+                    app.close_small();
+                } else {
+                    app.yt.close_window(window_id);
+                }
+            }
+            _ => {}
+        }
+        if app.quit {
+            app.remember_window();
+            app.remember_small();
+            app.yt.quit();
+            *flow = ControlFlow::Exit;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_pads() {
+        for (input, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
+            assert_eq!(super::base64(input.as_bytes()), want);
+        }
+    }
+
+    #[test]
+    fn placeholders_are_filled() {
+        assert!(super::media_script(0).contains(r#""id":"netflix""#));
+        assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
+    }
+}

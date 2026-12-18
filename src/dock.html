@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en" data-edge="top">
+<meta charset="utf-8">
+<title>Dock</title>
+<style>
+  :root {
+    --surface: rgba(39, 39, 42, 0.95);
+    --line: rgba(255, 255, 255, 0.16);
+    --text: #f4f4f5;
+    --accent: #f4f4f5;
+    --tile: 52px;
+    --gap: 12px;
+    --radius: 23%;
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --away: translateY(-100px);
+  }
+  [data-edge="bottom"] { --away: translateY(100px); }
+  [data-edge="left"] { --away: translateX(-100px); }
+  [data-edge="right"] { --away: translateX(100px); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  body { display: flex; justify-content: center; align-items: flex-start; padding-top: 12px; font: 500 12px "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--text); }
+  [data-edge="bottom"] body { align-items: flex-end; padding: 0 0 12px; }
+  [data-edge="left"] body { justify-content: flex-start; align-items: center; padding: 0 0 0 12px; }
+  [data-edge="right"] body { justify-content: flex-end; align-items: center; padding: 0 12px 0 0; }
+  /* No fixed size: the frame grows with the magnified tiles, so they never stick out of it. */
+  nav {
+    display: flex; align-items: center; gap: var(--gap); padding: 14px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 24px; cursor: grab;
+    transform: var(--away); opacity: 0;
+    transition: transform 0.26s var(--ease), opacity 0.18s;
+  }
+  [data-edge="left"] nav, [data-edge="right"] nav { flex-direction: column; }
+  .open nav { transform: none; opacity: 1; }
+  .moving nav { cursor: grabbing; }
+  /* The dark rim keeps the handle visible on bright pages. Its size has to fit HANDLE in main.rs. */
+  .handle {
+    position: fixed; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px;
+    background: rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 0 9px rgba(255, 255, 255, 0.5);
+    opacity: 0; transition: opacity 0.26s;
+  }
+  [data-edge="bottom"] .handle { top: auto; bottom: 8px; }
+  [data-edge="left"] .handle, [data-edge="right"] .handle { top: 50%; width: 5px; height: 96px; margin: -48px 0 0; }
+  [data-edge="left"] .handle { left: 8px; }
+  [data-edge="right"] .handle { left: auto; right: 8px; }
+  .hint .handle { opacity: 1; }
+  button {
+    position: relative; flex: none; width: var(--tile); height: var(--tile); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+    transition: width 0.12s ease-out, height 0.12s ease-out;
+  }
+  button.dragged { transition: none; z-index: 1; cursor: grabbing; }
+  .icon { display: grid; place-items: center; width: 100%; height: 100%; border-radius: var(--radius); overflow: hidden; background: #000; box-shadow: 0 0 0 1px var(--line); }
+  .icon img { width: 100%; height: 100%; object-fit: cover; }
+  .icon svg { width: 62%; height: 62%; }
+  .letter { font: 600 calc(var(--tile) * 0.42) "Segoe UI Variable Display", "Segoe UI", sans-serif; color: #fff; }
+  button:active .icon { filter: brightness(0.75); }
+  button:focus-visible { outline: none; }
+  button:focus-visible .icon { box-shadow: 0 0 0 3px var(--accent); }
+  .name {
+    position: absolute; left: 50%; top: calc(100% + 14px); transform: translateX(-50%); padding: 5px 10px;
+    white-space: nowrap; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    opacity: 0; transition: opacity 0.1s; pointer-events: none;
+  }
+  [data-edge="bottom"] .name { top: auto; bottom: calc(100% + 14px); }
+  [data-edge="left"] .name, [data-edge="right"] .name { top: 50%; transform: translateY(-50%); }
+  [data-edge="left"] .name { left: calc(100% + 14px); }
+  [data-edge="right"] .name { left: auto; right: calc(100% + 14px); }
+  button:hover .name, button:focus-visible .name { opacity: 1; }
+  .moving .name, button.dragged .name { opacity: 0; }
+  button::after {
+    content: ""; position: absolute; left: 50%; bottom: -9px; width: 4px; height: 4px; margin-left: -2px;
+    border-radius: 50%; background: var(--accent); opacity: 0;
+  }
+  [data-edge="left"] button::after { left: -9px; bottom: 50%; margin: 0 0 -2px; }
+  [data-edge="right"] button::after { left: auto; right: -9px; bottom: 50%; margin: 0 0 -2px; }
+  button[aria-current="true"]::after { opacity: 1; }
+  .line { flex: none; width: 1px; height: calc(var(--tile) - 12px); background: var(--line); }
+  [data-edge="left"] .line, [data-edge="right"] .line { width: calc(var(--tile) - 12px); height: 1px; }
+  #settings .icon { background: #3f3f46; }
+  #settings svg { width: 54%; height: 54%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  @media (prefers-reduced-motion: reduce) { nav, button, .handle { transition: none; } }
+</style>
+<div class="handle"></div>
+<nav aria-label="Services" title="Drag the frame to move the dock, drag an icon to reorder"></nav>
+<template id="gear"><button id="settings" data-id="settings" aria-label="Settings"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span><span class="name">Settings</span></button></template>
+<script>
+  const nav = document.querySelector("nav");
+  const root = document.documentElement;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const send = (m) => window.ipc.postMessage(m);
+  // LINE: the separator with its gap. EDGES: padding, border and room for the magnified tiles.
+  const GAP = 12, LINE = 13, EDGES = 30 + 70, GROW = 0.45, REACH = 130, DRAG = 6;
+  let tiles = [], size = 52, active = null, drag = null, dragged = false, pending = null;
+
+  const vertical = () => root.dataset.edge === "left" || root.dataset.edge === "right";
+  const along = (e) => (vertical() ? e.clientY : e.clientX);
+  const across = (e) => (vertical() ? e.clientX : e.clientY);
+  const span = () => (vertical() ? innerHeight : innerWidth);
+  // Distances are measured against the resting layout. Using the live positions would feed the
+  // growth back into itself and make the tiles jitter.
+  const center = (i) => {
+    const length = tiles.length * (size + GAP) - GAP + LINE;
+    const last = i === tiles.length - 1 ? LINE : 0;
+    return (span() - length) / 2 + i * (size + GAP) + size / 2 + last;
+  };
+  const setSize = (el, px) => { el.style.width = el.style.height = px + "px"; };
+  const rest = () => tiles.forEach((el) => setSize(el, size));
+  // Many services in a small window: smaller tiles.
+  function fit() {
+    if ((vertical() ? innerWidth : innerHeight) < 60) return; // just the handle shows
+    size = Math.max(20, Math.min(52, Math.floor((span() - EDGES - LINE) / tiles.length - GAP)));
+    root.style.setProperty("--tile", size + "px");
+    rest();
+  }
+
+  nav.addEventListener("mousemove", (e) => {
+    if (still.matches || drag) return;
+    tiles.forEach((el, i) => {
+      const d = Math.min(Math.abs(along(e) - center(i)) / REACH, 1);
+      setSize(el, size * (1 + GROW * Math.cos((d * Math.PI) / 2) ** 2));
+    });
+  });
+  nav.addEventListener("mouseleave", () => { if (!drag) rest(); });
+
+  // Pressing the frame and moving moves the whole dock: the app follows the mouse from there on.
+  // Pressing a service icon and moving reorders the icons. A press without moving is a click.
+  nav.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const tile = e.target.closest("button");
+    drag = { tile: tile && tile.id !== "settings" ? tile : null, frame: !tile, x: along(e), y: across(e), moved: false };
+    dragged = false;
+  });
+  nav.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const d = along(e) - drag.x;
+    if (!drag.moved && Math.hypot(d, across(e) - drag.y) < DRAG) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      // Only now: a captured press would send its click to the frame instead of the icon.
+      nav.setPointerCapture(e.pointerId);
+      rest();
+      if (drag.frame) { document.body.classList.add("moving"); send("move"); }
+      drag.tile?.classList.add("dragged");
+    }
+    if (drag.tile) drag.tile.style.transform = vertical() ? `translateY(${d}px)` : `translateX(${d}px)`;
+  });
+  nav.addEventListener("pointerup", end);
+  nav.addEventListener("pointercancel", end);
+  function end(e) {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    dragged = d.moved; // the click that follows the release must not open the service
+    document.body.classList.remove("moving");
+    if (pending) { const p = pending; pending = null; setServices(p); }
+    if (!d.moved || !d.tile) return;
+    d.tile.classList.remove("dragged");
+    d.tile.style.transform = "";
+    const services = tiles.filter((t) => t.id !== "settings");
+    const from = services.indexOf(d.tile);
+    if (from < 0) return; // the icons were rebuilt meanwhile
+    const at = along(e);
+    // The slot among the other icons: how many of them lie before the mouse.
+    const to = services.filter((_, j) => j !== from && center(j) < at).length;
+    if (to === from) return;
+    services.splice(to, 0, services.splice(from, 1)[0]);
+    send("order:" + services.map((t) => t.dataset.id).join(","));
+  }
+  nav.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b && !dragged) send(b.dataset.id);
+    dragged = false;
+  });
+  addEventListener("resize", fit);
+
+  // Called by the app.
+  function setState(s) { document.body.className = s; if (s !== "open") rest(); }
+  function setEdge(edge) { root.dataset.edge = edge; fit(); }
+  function setActive(id) { active = id; tiles.forEach((el) => el.setAttribute("aria-current", el.dataset.id === id)); }
+  // icon: an image URL, or empty for a letter tile.
+  function setServices(list) {
+    if (drag) { pending = list; return; } // never rebuild under the user's finger
+    const buttons = list.map((s) => {
+      const b = document.createElement("button");
+      b.dataset.id = s.id;
+      b.setAttribute("aria-label", s.name);
+      const icon = document.createElement("span");
+      icon.className = "icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.style.background = s.icon ? s.tile : "#3f3f46";
+      const face = document.createElement(s.icon ? "img" : "span");
+      if (s.icon) { face.alt = ""; face.src = s.icon; } else { face.className = "letter"; face.textContent = s.name[0]; }
+      icon.append(face);
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = s.name;
+      b.append(icon, name);
+      return b;
+    });
+    const line = document.createElement("span");
+    line.className = "line";
+    nav.replaceChildren(...buttons, line, document.getElementById("gear").content.cloneNode(true));
+    tiles = [...nav.querySelectorAll("button")];
+    fit();
+    setActive(active);
+  }
+  setEdge(/*EDGE*/ "top");
+  setServices(/*SERVICES*/ []);
+</script>
+</html>

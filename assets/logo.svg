@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Screenhall: screens lined up one behind the other, the front one playing. -->
+  <rect width="256" height="256" rx="56" fill="#141416"/>
+  <g transform="translate(0 8)">
+    <rect x="104" y="40" width="112" height="76" rx="12" fill="#141416" stroke="#4a4a50" stroke-width="9"/>
+    <rect x="72" y="68" width="128" height="86" rx="13" fill="#141416" stroke="#9a9aa2" stroke-width="9"/>
+    <rect x="40" y="96" width="144" height="98" rx="15" fill="#141416" stroke="#fff" stroke-width="10"/>
+    <path d="M100 125 L132 145 L100 165 Z" fill="#7c8cff" stroke="#7c8cff" stroke-width="10" stroke-linejoin="round"/>
+  </g>
+</svg>

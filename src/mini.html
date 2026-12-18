@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Mini player</title>
+<style>
+  :root {
+    --surface: #18181b;
+    --hover: #3f3f46;
+    --track: #3f3f46;
+    --text: #f4f4f5;
+    --dim: #a1a1aa;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; }
+  body { display: flex; gap: 12px; padding: 12px; }
+  #art { flex: none; width: 96px; height: 96px; padding: 0; border: 0; border-radius: var(--radius); overflow: hidden; background: #27272a; cursor: pointer; display: grid; place-items: center; }
+  #art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #art svg { width: 55%; height: 55%; }
+  #art .letter { font: 600 40px "Segoe UI Variable Display", "Segoe UI", sans-serif; color: #fff; }
+  #art:hover { filter: brightness(1.12); }
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  header { display: flex; gap: 4px; }
+  .text { flex: 1; min-width: 0; }
+  .text div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #title { font-weight: 600; }
+  #artist { color: var(--dim); min-height: 1.35em; }
+  .controls { display: flex; justify-content: center; gap: 8px; margin: auto 0 2px; }
+  button { font: inherit; color: var(--text); }
+  .b { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; cursor: pointer; transition: background .12s; }
+  .b:hover { background: var(--hover); }
+  .b:active { background: #52525b; }
+  .b:disabled { opacity: .3; cursor: default; background: none; }
+  .b svg { width: 18px; height: 18px; fill: currentColor; }
+  #toggle { background: var(--text); color: var(--surface); }
+  #toggle:hover { background: #fff; }
+  #toggle:active { background: #d4d4d8; }
+  #close { width: 22px; height: 22px; margin: -4px -4px 0 0; color: var(--dim); }
+  #close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .time { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .time.live input { visibility: hidden; }
+  input { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 12px; margin: 0; background: linear-gradient(var(--text), var(--text)) 0 50% / var(--fill, 0%) 4px no-repeat, linear-gradient(var(--track), var(--track)) 0 50% / 100% 4px no-repeat; cursor: pointer; }
+  input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--text); opacity: 0; transition: opacity .12s; }
+  input:hover::-webkit-slider-thumb, input:focus-visible::-webkit-slider-thumb { opacity: 1; }
+  input:disabled { cursor: default; }
+  input:disabled::-webkit-slider-thumb { opacity: 0; }
+  /* Arrival: the player pops in, a light sweeps across, a ring flashes and stars twinkle, so it
+     is seen at once wherever it lands. Plays once per pop-up, since every pop-up loads the page. */
+  body > :not(.fx) { animation: pop .42s cubic-bezier(.2, 1.4, .4, 1) both; }
+  .fx { position: fixed; inset: 0; pointer-events: none; overflow: hidden; border-radius: inherit; }
+  .fx::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    box-shadow: inset 0 0 0 3px #fff, inset 0 0 28px rgba(255, 255, 255, .55);
+    animation: ring 1.4s ease-out .05s both;
+  }
+  .fx::after {
+    content: ""; position: absolute; top: -20%; bottom: -20%; left: 0; width: 45%;
+    background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .45), transparent);
+    animation: sweep .9s ease-in-out .15s both;
+  }
+  .star {
+    position: absolute; left: var(--x); top: var(--y); width: var(--s); height: var(--s); background: #fff;
+    clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+    filter: drop-shadow(0 0 6px #fff); animation: twinkle 1s ease-out var(--d) 2 both;
+  }
+  @keyframes pop { from { opacity: 0; transform: scale(.9); } }
+  @keyframes ring { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes sweep { from { transform: translateX(-120%) skewX(-12deg); } to { transform: translateX(320%) skewX(-12deg); } }
+  @keyframes twinkle { 0% { opacity: 0; transform: scale(0) rotate(0); } 40% { opacity: 1; transform: scale(1.15) rotate(45deg); } 100% { opacity: 0; transform: scale(.3) rotate(90deg); } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } body > :not(.fx) { animation: none !important; } .fx { display: none; } }
+</style>
+<button id="art"></button>
+<div class="fx" aria-hidden="true">
+  <i class="star" style="--x: 6%; --y: 12%; --s: 22px; --d: .15s"></i>
+  <i class="star" style="--x: 30%; --y: 70%; --s: 15px; --d: .3s"></i>
+  <i class="star" style="--x: 52%; --y: 8%; --s: 18px; --d: .45s"></i>
+  <i class="star" style="--x: 74%; --y: 60%; --s: 24px; --d: .25s"></i>
+  <i class="star" style="--x: 91%; --y: 18%; --s: 16px; --d: .55s"></i>
+  <i class="star" style="--x: 86%; --y: 82%; --s: 14px; --d: .4s"></i>
+</div>
+<main>
+  <header>
+    <div class="text"><div id="title"></div><div id="artist"></div></div>
+    <button id="close" class="b" title="Hide (keeps playing)" aria-label="Hide, keeps playing"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </header>
+  <div class="controls">
+    <button id="prev" class="b" title="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg></button>
+    <button id="toggle" class="b"><svg viewBox="0 0 24 24"><path/></svg></button>
+    <button id="next" class="b" title="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM5 5v14l9.5-7z"/></svg></button>
+  </div>
+  <div class="time"><span id="t"></span><input id="seek" type="range" min="0" max="1000" aria-label="Position"><span id="d"></span></div>
+</main>
+<template id="icon"><!--ICON--></template>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const send = (cmd, value) => window.ipc.postMessage(JSON.stringify({ cmd, value }));
+  const clock = (s) => {
+    s = Math.floor(s);
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = (n) => String(n).padStart(2, "0");
+    return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+  };
+  let media = null, art = null, seeking = false, hold = 0;
+
+  function position(t) {
+    $("t").textContent = media.d ? clock(t) : "Live";
+    $("d").textContent = media.d ? clock(media.d) : "";
+    $("seek").style.setProperty("--fill", (media.d ? (t / media.d) * 100 : 0) + "%");
+    $("seek").setAttribute("aria-valuetext", clock(t));
+  }
+
+  // Called by the app.
+  window.render = (m, name) => {
+    media = m;
+    $("title").textContent = $("title").title = m.title;
+    $("artist").textContent = m.artist || name;
+    $("art").title = `Open ${name}`;
+    $("art").setAttribute("aria-label", `Open ${name}`);
+    if (m.art !== art) {
+      art = m.art;
+      const icon = () => $("art").replaceChildren($("icon").content.cloneNode(true));
+      if (art) {
+        const img = new Image();
+        img.alt = "";
+        img.onerror = icon;
+        img.src = art;
+        $("art").replaceChildren(img);
+      } else icon();
+    }
+    $("toggle").querySelector("path").setAttribute("d", m.playing ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5.5v13l11-6.5z");
+    $("toggle").title = m.playing ? "Pause" : "Play";
+    $("toggle").setAttribute("aria-label", $("toggle").title);
+    $("prev").disabled = !m.prev;
+    $("next").disabled = !m.next;
+    $("seek").disabled = !m.seek;
+    document.querySelector(".time").classList.toggle("live", !m.d);
+    // Right after a jump the page still reports the old position for a moment.
+    if (seeking || performance.now() < hold) return;
+    $("seek").value = m.d ? (m.t / m.d) * 1000 : 0;
+    position(m.t);
+  };
+
+  for (const id of ["prev", "toggle", "next", "close"]) $(id).onclick = () => send(id);
+  $("art").onclick = () => send("open");
+  $("seek").oninput = (e) => { seeking = true; position((e.target.value / 1000) * media.d); };
+  $("seek").onchange = (e) => { seeking = false; hold = performance.now() + 1200; send("seek", (e.target.value / 1000) * media.d); };
+  // Anywhere else the window can be dragged.
+  addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.target.closest("button, input")) send("drag"); });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+</script>
+</html>
