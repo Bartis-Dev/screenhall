@@ -52,7 +52,7 @@
   .icon { display: grid; place-items: center; width: 100%; height: 100%; border-radius: var(--radius); overflow: hidden; background: #000; box-shadow: 0 0 0 1px var(--line); }
   .icon img { width: 100%; height: 100%; object-fit: cover; }
   .icon svg { width: 62%; height: 62%; }
-  .letter { font: 600 calc(var(--tile) * 0.42) "Segoe UI Variable Display", "Segoe UI", sans-serif; color: #fff; }
+  .icon img.glyph { padding: 19%; object-fit: contain; }
   button:active .icon { filter: brightness(0.75); }
   button:focus-visible { outline: none; }
   button:focus-visible .icon { box-shadow: 0 0 0 3px var(--accent); }
@@ -177,7 +177,7 @@
   function setState(s) { document.body.className = s; if (s !== "open") rest(); }
   function setEdge(edge) { root.dataset.edge = edge; fit(); }
   function setActive(id) { active = id; tiles.forEach((el) => el.setAttribute("aria-current", el.dataset.id === id)); }
-  // icon: an image URL, or empty for a letter tile.
+  // icon: the logo as a data URL; glyph: an SVG drawn small on the tile colour.
   function setServices(list) {
     if (drag) { pending = list; return; } // never rebuild under the user's finger
     const buttons = list.map((s) => {
@@ -187,9 +187,11 @@
       const icon = document.createElement("span");
       icon.className = "icon";
       icon.setAttribute("aria-hidden", "true");
-      icon.style.background = s.icon ? s.tile : "#3f3f46";
-      const face = document.createElement(s.icon ? "img" : "span");
-      if (s.icon) { face.alt = ""; face.src = s.icon; } else { face.className = "letter"; face.textContent = s.name[0]; }
+      icon.style.background = s.tile;
+      const face = document.createElement("img");
+      face.alt = "";
+      face.src = s.icon;
+      if (s.glyph) face.className = "glyph";
       icon.append(face);
       const name = document.createElement("span");
       name.className = "name";

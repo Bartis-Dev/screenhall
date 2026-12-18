@@ -27,11 +27,19 @@ pub struct Service {
     pub url: &'static str,
     /// Domains (with their subdomains) that belong to the service.
     pub hosts: &'static [&'static str],
-    /// Tile colour behind the icon (icons.rs), for icons with transparent parts.
+    /// Logo: an SVG glyph drawn on the tile, or a PNG that covers it.
+    pub icon: &'static [u8],
+    /// Tile colour behind the icon.
     pub tile: &'static str,
     pub kind: Kind,
     /// In the dock before the user chose anything.
     pub on: bool,
+}
+
+macro_rules! icon {
+    ($file:literal) => {
+        include_bytes!(concat!("../assets/icons/", $file))
+    };
 }
 
 const fn service(
@@ -39,36 +47,37 @@ const fn service(
     name: &'static str,
     url: &'static str,
     hosts: &'static [&'static str],
+    icon: &'static [u8],
     tile: &'static str,
     kind: Kind,
     on: bool,
 ) -> Service {
-    Service { id, name, url, hosts, tile, kind, on }
+    Service { id, name, url, hosts, icon, tile, kind, on }
 }
 
 use Kind::*;
 pub const SERVICES: &[Service] = &[
-    service("netflix", "Netflix", "https://www.netflix.com/browse", &["netflix.com"], "#000", Film, true),
-    service("prime", "Prime Video", "https://www.primevideo.com/", &["primevideo.com", "amazon.de", "amazon.com"], "#000", Film, true),
-    service("disney", "Disney+", "https://www.disneyplus.com/home", &["disneyplus.com"], "#000", Film, true),
-    service("hbo", "HBO Max", "https://play.hbomax.com/", &["hbomax.com"], "#000", Film, true),
-    service("crunchyroll", "Crunchyroll", "https://www.crunchyroll.com/", &["crunchyroll.com"], "#fff", Film, true),
-    service("twitch", "Twitch", "https://www.twitch.tv/", &["twitch.tv"], "#fff", Live, true),
-    service("youtube", "YouTube", "https://www.youtube.com/", &["youtube.com", "youtu.be"], "#fff", Watch, true),
-    service("spotify", "Spotify", "https://open.spotify.com/", &["spotify.com"], "#000", Music, true),
-    service("appletv", "Apple TV", "https://tv.apple.com/", &["tv.apple.com"], "#1d1d1f", Film, false),
-    service("paramountplus", "Paramount+", "https://www.paramountplus.com/", &["paramountplus.com"], "#fff", Film, false),
-    service("wow", "WOW", "https://www.wowtv.de/", &["wowtv.de", "sky.de"], "#fff", Film, false),
-    service("rtl", "RTL+", "https://plus.rtl.de/", &["rtl.de"], "#000", Clips, false),
-    service("joyn", "Joyn", "https://www.joyn.de/", &["joyn.de"], "#000", Clips, false),
-    service("dazn", "DAZN", "https://www.dazn.com/", &["dazn.com"], "#0c161c", Clips, false),
-    service("ard", "ARD Mediathek", "https://www.ardmediathek.de/", &["ardmediathek.de", "ard.de"], "#fff", Clips, false),
-    service("zdf", "ZDF", "https://www.zdf.de/", &["zdf.de"], "#141e24", Clips, false),
-    service("arte", "ARTE", "https://www.arte.tv/", &["arte.tv"], "#fa481c", Clips, false),
-    service("plex", "Plex", "https://app.plex.tv/", &["plex.tv"], "#282a2d", Clips, false),
-    service("kick", "Kick", "https://kick.com/", &["kick.com"], "#141517", Live, false),
-    service("youtubemusic", "YouTube Music", "https://music.youtube.com/", &["youtube.com"], "#f03", Music, false),
-    service("soundcloud", "SoundCloud", "https://soundcloud.com/discover", &["soundcloud.com"], "#f50", Music, false),
+    service("netflix", "Netflix", "https://www.netflix.com/browse", &["netflix.com"], icon!("netflix.svg"), "#000", Film, true),
+    service("prime", "Prime Video", "https://www.primevideo.com/", &["primevideo.com", "amazon.de", "amazon.com"], icon!("prime.png"), "#000", Film, true),
+    service("disney", "Disney+", "https://www.disneyplus.com/home", &["disneyplus.com"], icon!("disney.png"), "#000", Film, true),
+    service("hbo", "HBO Max", "https://play.hbomax.com/", &["hbomax.com"], icon!("hbo.png"), "#000", Film, true),
+    service("crunchyroll", "Crunchyroll", "https://www.crunchyroll.com/", &["crunchyroll.com"], icon!("crunchyroll.svg"), "#fff", Film, true),
+    service("twitch", "Twitch", "https://www.twitch.tv/", &["twitch.tv"], icon!("twitch.svg"), "#fff", Live, true),
+    service("youtube", "YouTube", "https://www.youtube.com/", &["youtube.com", "youtu.be"], icon!("youtube.svg"), "#fff", Watch, true),
+    service("spotify", "Spotify", "https://open.spotify.com/", &["spotify.com"], icon!("spotify.svg"), "#000", Music, true),
+    service("appletv", "Apple TV", "https://tv.apple.com/", &["tv.apple.com"], icon!("appletv.png"), "#1d1d1f", Film, false),
+    service("paramountplus", "Paramount+", "https://www.paramountplus.com/", &["paramountplus.com"], icon!("paramountplus.svg"), "#fff", Film, false),
+    service("wow", "WOW", "https://www.wowtv.de/", &["wowtv.de", "sky.de"], icon!("wow.png"), "#fff", Film, false),
+    service("rtl", "RTL+", "https://plus.rtl.de/", &["rtl.de"], icon!("rtl.png"), "#000", Clips, false),
+    service("joyn", "Joyn", "https://www.joyn.de/", &["joyn.de"], icon!("joyn.png"), "#000", Clips, false),
+    service("dazn", "DAZN", "https://www.dazn.com/", &["dazn.com"], icon!("dazn.png"), "#0c161c", Clips, false),
+    service("ard", "ARD Mediathek", "https://www.ardmediathek.de/", &["ardmediathek.de", "ard.de"], icon!("ard.png"), "#fff", Clips, false),
+    service("zdf", "ZDF", "https://www.zdf.de/", &["zdf.de"], icon!("zdf.png"), "#141e24", Clips, false),
+    service("arte", "ARTE", "https://www.arte.tv/", &["arte.tv"], icon!("arte.svg"), "#fa481c", Clips, false),
+    service("plex", "Plex", "https://app.plex.tv/", &["plex.tv"], icon!("plex.png"), "#282a2d", Clips, false),
+    service("kick", "Kick", "https://kick.com/", &["kick.com"], icon!("kick.svg"), "#141517", Live, false),
+    service("youtubemusic", "YouTube Music", "https://music.youtube.com/", &["youtube.com"], icon!("youtubemusic.png"), "#f03", Music, false),
+    service("soundcloud", "SoundCloud", "https://soundcloud.com/discover", &["soundcloud.com"], icon!("soundcloud.png"), "#f50", Music, false),
 ];
 
 /// YouTube is not a single page like the others but the tabs and windows in youtube.rs.
@@ -484,6 +493,7 @@ mod tests {
         for (i, s) in SERVICES.iter().enumerate() {
             assert_eq!(index(s.id), Some(i), "{} is listed twice", s.id);
             assert_eq!(popup(s, s.url), Popup::Here, "{}: url outside its own hosts", s.id);
+            assert!(s.icon.starts_with(b"<svg") || s.icon.starts_with(b"\x89PNG"), "{}", s.id);
         }
     }
 

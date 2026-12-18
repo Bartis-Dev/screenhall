@@ -341,20 +341,4 @@
     };
     return { host, update, el: null, misses: 0, timer: 0 };
   }
-
-  // ---- icon ---------------------------------------------------------------------------------
-
-  // The biggest icon the page declares, for the dock. Pages that build their head with scripts
-  // have it a few seconds after load.
-  addEventListener("load", () => setTimeout(() => {
-    const size = (l) => {
-      if (/\bany\b/.test(l.sizes.value) || /\.svg(\?|$)/.test(l.href)) return 1000;
-      const n = Math.max(0, ...[...l.sizes].map((v) => parseInt(v, 10) || 0));
-      return n || (l.relList.contains("apple-touch-icon") ? 180 : 16);
-    };
-    const best = [...document.querySelectorAll('link[rel~="icon"], link[rel~="apple-touch-icon"]')]
-      .filter((l) => l.href.startsWith("https://"))
-      .sort((a, b) => size(b) - size(a))[0];
-    if (best) send({ icon: best.href });
-  }, 3000));
 })();

@@ -69,14 +69,12 @@ hold a default volume, quality and theater mode.
 ## Your data and the network
 
 Everything stays on your machine, in `%LOCALAPPDATA%\Screenhall`: the browser profile with your
-sign-ins, the settings, the open YouTube tabs and the service icons. Delete that folder to reset
+sign-ins, the settings, the open YouTube tabs. Delete that folder to reset
 everything.
 
 Screenhall itself connects to:
 
 - the services you open, as any browser would;
-- each service's own website for its icon (its `favicon.ico`, later the icon its pages declare);
-  the repository ships no logos;
 - GitHub, at most once a day, to look for a new version (Settings > Updates checks by hand).
 
 ## Limits
@@ -118,4 +116,5 @@ SHA-256.
 MIT, see [LICENSE](LICENSE).
 
 Screenhall is an independent project and not affiliated with or endorsed by any of these
-services. Their names and logos belong to their owners.
+services. Their names and logos belong to their owners; the logos in `assets/icons` are included
+only to label each service in the dock.

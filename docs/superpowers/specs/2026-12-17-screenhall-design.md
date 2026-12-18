@@ -210,10 +210,9 @@ useful parts were taken over.
 - **Small windows inside the app or on top of all apps**, per group: "picture" (every service
   with video) and "music" (Spotify, YouTube Music, SoundCloud). Inside the app they are owned by
   the main window, stay within it and move with it *(my call: they start at its bottom right)*.
-- **Logos**: none in the repository. `icons.rs` fetches each service's `favicon.ico` at the first
-  start and the best icon its pages declare (media.js reports it) once a service is opened, and
-  keeps them in `<data>\icons`. Without one the dock shows the first letter. HBO Max answers
-  curl with 403, Crunchyroll and Plex have no `favicon.ico`: they show letters until opened.
+- **Logos**: first fetched at run time (favicons), which looked poor (small favicons, letters for
+  HBO Max, Crunchyroll and Plex). Since 0.1.1 they are built in again from `assets/icons`: an SVG
+  is a glyph at 62% on the tile colour, a PNG fills the tile.
 - **From tube**: per-user Inno Setup installer, portable exe and a release workflow on tags;
   self-update (daily check plus Settings > Updates); the app icon (`assets/logo.svg`, new design:
   screens one behind the other, the front one playing); the WebView2 hint in the crash dialog;

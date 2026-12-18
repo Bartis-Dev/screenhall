@@ -35,7 +35,7 @@
   .icon { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1); }
   .icon img { width: 100%; height: 100%; object-fit: cover; }
   .icon svg { width: 62%; height: 62%; }
-  .icon .letter { font-weight: 600; font-size: 13px; color: #fff; }
+  .icon img.glyph { padding: 19%; object-fit: contain; }
   .gear { box-shadow: none; }
   .gear svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -110,9 +110,8 @@
   const card = (...children) => h("div.card", {}, ...children);
   const icon = (s) => {
     const el = h("span.icon", { "aria-hidden": "true" });
-    // A downloaded logo, or the name's first letter.
-    el.append(s.icon ? h("img", { alt: "", src: s.icon }) : h("span.letter", {}, s.name[0]));
-    el.style.background = s.icon ? s.tile : "#3f3f46";
+    el.append(h(s.glyph ? "img.glyph" : "img", { alt: "", src: s.icon }));
+    el.style.background = s.tile;
     return el;
   };
   // `key`: lets the keyboard focus survive that every change redraws the page.

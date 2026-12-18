@@ -101,8 +101,6 @@ enum Ev {
     /// From the dock: a service id, "settings" or "settings:<service id>" for a click, "move" when
     /// the dock is dragged, "order:<ids>" for icons dragged into a new order.
     Dock(String),
-    /// A service icon was downloaded.
-    Icons,
     /// The dock finished sliding or fading.
     DockSettled,
     Page(Src, String),
@@ -133,8 +131,6 @@ struct PageMsg {
     nav: Option<String>,
     media: Option<Media>,
     pip: Option<String>,
-    /// The best icon the page declares (media.js).
-    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,10 +234,10 @@ fn media_script(i: usize) -> String {
 }
 
 /// Name, icon and the like of the given services, for the dock and the settings page.
-fn describe(dir: &Path, services: impl Iterator<Item = usize>) -> serde_json::Value {
+fn describe(services: impl Iterator<Item = usize>) -> serde_json::Value {
     let one = |i: usize| {
         let s = &SERVICES[i];
-        serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind, "tile": s.tile, "icon": icons::url(dir, i).unwrap_or_default() })
+        serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind, "tile": s.tile, "icon": icons::url(i), "glyph": icons::glyph(i) })
     };
     services.map(one).collect()
 }
@@ -342,7 +338,7 @@ impl App {
                 .with_additional_browser_args(&sh.args)
                 .with_html(
                     DOCK_HTML
-                        .replace("/*SERVICES*/ []", &script_json(&describe(&sh.dir, sh.settings.borrow().dock().into_iter())))
+                        .replace("/*SERVICES*/ []", &script_json(&describe(sh.settings.borrow().dock().into_iter())))
                         .replace("/*EDGE*/ \"top\"", &serde_json::json!(sh.settings.borrow().dock.edge).to_string()),
                 )
                 .with_transparent(true)
@@ -547,7 +543,7 @@ impl App {
         self.close_small();
         let Some(i) = self.service_of(src) else { return };
         let inside = self.sh.settings.borrow().float.of(i) == Where::App;
-        let mini = Mini::new(target, &self.window, inside, &self.sh, src, &icons::html(&self.sh.dir, i), self.session.mini);
+        let mini = Mini::new(target, &self.window, inside, &self.sh, src, &icons::html(i), self.session.mini);
         if let Some(m) = self.media.get(&src) {
             mini.render(m, SERVICES[i].name);
         }
@@ -829,7 +825,7 @@ impl App {
     /// The dock's icons anew: other services, another order or new logos.
     fn refresh_dock(&self) {
         let dock = self.sh.settings.borrow().dock();
-        let _ = self.dock.evaluate_script(&format!("setServices({})", describe(&self.sh.dir, dock.into_iter())));
+        let _ = self.dock.evaluate_script(&format!("setServices({})", describe(dock.into_iter())));
         self.place_dock();
     }
 
@@ -912,7 +908,7 @@ impl App {
         let Some(wv) = &self.settings_view else { return };
         let data = serde_json::json!({
             "settings": &*self.sh.settings.borrow(),
-            "services": describe(&self.sh.dir, self.sh.settings.borrow().order.iter().filter_map(|id| model::index(id))),
+            "services": describe(self.sh.settings.borrow().order.iter().filter_map(|id| model::index(id))),
             "qualities": yt_model::QUALITIES,
             "closed": self.yt.closed_titles(),
             "shell": { "startmenu": shortcut::exists("startmenu"), "autostart": shortcut::exists("autostart") },
@@ -1055,10 +1051,6 @@ impl App {
             }
             Ev::Dock(id) if id == "move" => self.moving = true,
             Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
-            Ev::Icons => {
-                self.refresh_dock();
-                self.render_settings(None);
-            }
             Ev::Dock(id) => match id.strip_prefix("settings") {
                 Some(tab) => {
                     self.open_settings(target, tab.strip_prefix(':'));
@@ -1089,12 +1081,6 @@ impl App {
                 // A key press can only come from the page on screen; any other page that sends
                 // one is not the user.
                 let key = msg.key.filter(|_| self.on_screen(src));
-                if let (Some(url), Some(i)) = (msg.icon, self.service_of(src)) {
-                    let p = self.sh.proxy.clone();
-                    icons::fetch_declared(self.sh.dir.clone(), i, url, move || {
-                        let _ = p.send_event(Ev::Icons);
-                    });
-                }
                 if let Some(cmd) = msg.pip {
                     self.pip_cmd(target, src, &cmd);
                 }
@@ -1338,10 +1324,6 @@ fn main() {
         Page::Settings => app.open_settings(&event_loop, None),
         page => app.go(&event_loop, page),
     }
-    let p = proxy.clone();
-    icons::fetch_missing(app.sh.dir.clone(), move || {
-        let _ = p.send_event(Ev::Icons);
-    });
     let (dir, p) = (app.sh.dir.clone(), proxy.clone());
     std::thread::spawn(move || run_update(&dir, &p, false));
     every(Duration::from_millis(50), proxy.clone(), || Ev::Mouse);
