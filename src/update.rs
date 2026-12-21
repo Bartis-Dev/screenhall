@@ -10,10 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_ICONINFORMATION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-};
-use windows::core::HSTRING;
+use crate::{BG, Ev, Shared, Target, fill};
+use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Theme, Window, WindowBuilder};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+const DIALOG_HTML: &str = include_str!("update.html");
+const LOGO: &str = include_str!("../assets/logo.svg");
+const DIALOG: LogicalSize<f64> = LogicalSize::new(420.0, 196.0);
 
 /// Name of the exe and of the release files.
 pub const APP: &str = env!("CARGO_PKG_NAME");
@@ -70,16 +75,55 @@ pub fn check(data: &Path, force: bool) -> Result<Option<String>, String> {
     Ok(newer(&latest, CURRENT).then_some(latest))
 }
 
-pub fn ask(text: &str) -> bool {
-    let text = HSTRING::from(text);
-    let title = HSTRING::from(TITLE);
-    unsafe { MessageBoxW(None, &text, &title, MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST) == IDYES }
+/// The window that offers a new version, in Screenhall's own look, centred on its window.
+pub struct Dialog {
+    pub window: Window,
+    view: WebView,
+    pub version: String,
 }
 
-pub fn tell(text: &str) {
-    let text = HSTRING::from(text);
-    let title = HSTRING::from(TITLE);
-    unsafe { MessageBoxW(None, &text, &title, MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST) };
+impl Dialog {
+    pub fn new(target: &Target, main: &Window, sh: &Shared, version: &str) -> Dialog {
+        let window = WindowBuilder::new()
+            .with_owner_window(main.hwnd())
+            .with_title(format!("{TITLE} update"))
+            .with_theme(Some(Theme::Dark))
+            .with_background_color(BG)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_skip_taskbar(true)
+            .with_visible(false)
+            .with_inner_size(DIALOG)
+            .build(target)
+            .expect("create update window");
+        let info = serde_json::json!({ "version": version, "current": CURRENT });
+        let html = DIALOG_HTML.replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &info.to_string());
+        let p = sh.proxy.clone();
+        let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
+            .with_additional_browser_args(&sh.args)
+            .with_html(html)
+            .with_background_color(BG)
+            .with_bounds(fill(&window))
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(Ev::UpdateDialog(req.body().clone()));
+            })
+            .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+            .build_as_child(&window)
+            .expect("create update page");
+        // Centred on Screenhall's window.
+        let (pos, size, own) = (main.outer_position().unwrap_or_default(), main.outer_size(), window.outer_size());
+        let x = pos.x + (size.width as i32 - own.width as i32) / 2;
+        let y = pos.y + (size.height as i32 - own.height as i32) / 2;
+        window.set_outer_position(PhysicalPosition::new(x, y));
+        window.set_visible(true);
+        window.set_focus();
+        let _ = view.focus();
+        Dialog { window, view, version: version.into() }
+    }
+
+    pub fn failed(&self, message: &str) {
+        let _ = self.view.evaluate_script(&format!("failed({})", serde_json::json!(message)));
+    }
 }
 
 fn installed(exe: &Path) -> bool {

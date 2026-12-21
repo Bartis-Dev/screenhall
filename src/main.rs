@@ -119,6 +119,12 @@ enum Ev {
     Focus,
     /// Result of a manual update check, for the settings page.
     UpdateStatus(String),
+    /// A newer version was found.
+    UpdateFound(String),
+    /// From the update window: "later", "update" or "drag".
+    UpdateDialog(String),
+    /// Downloading or starting the new version failed.
+    UpdateFailed(String),
     /// An update was started: save and quit.
     Quit,
 }
@@ -183,6 +189,7 @@ struct App {
     views: Vec<Option<WebView>>,
     yt: Yt,
     settings_view: Option<WebView>,
+    update: Option<update::Dialog>,
     page: Option<Page>,
     /// Hidden services that still play.
     awake: HashSet<usize>,
@@ -261,8 +268,24 @@ fn set_zoom(wv: &WebView, percent: u16) {
 /// Freezes a hidden page. Windows trims its memory some seconds later.
 fn suspend(wv: &WebView) {
     let Ok(core) = wv.webview().cast::<ICoreWebView2_3>() else { return };
-    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let (controller, c) = (wv.controller(), core.clone());
+    // The request runs a while. A page shown again meanwhile must not stay asleep: it would ignore
+    // clicks and reloads until it is hidden and shown once more.
+    let handler = TrySuspendCompletedHandler::create(Box::new(move |_, _| {
+        let mut visible = BOOL::default();
+        if unsafe { controller.IsVisible(&mut visible) }.is_ok() && visible.as_bool() {
+            unsafe { c.Resume()? };
+        }
+        Ok(())
+    }));
     let _ = unsafe { core.TrySuspend(&handler) };
+}
+
+/// Wakes a page that `suspend` put to sleep; showing it does that too, but not always in time.
+fn wake(wv: &WebView) {
+    if let Ok(core) = wv.webview().cast::<ICoreWebView2_3>() {
+        let _ = unsafe { core.Resume() };
+    }
 }
 
 /// Reports the page's own fullscreen and F11, which WebView2 takes for itself.
@@ -369,6 +392,7 @@ impl App {
             handle: Handle::new(Instant::now()),
             views: SERVICES.iter().map(|_| None).collect(),
             settings_view: None,
+            update: None,
             page: None,
             awake: HashSet::new(),
             page_fullscreen: HashSet::new(),
@@ -476,7 +500,8 @@ impl App {
                 self.awake.remove(&i);
                 let wv = self.views[i].as_ref().unwrap();
                 let _ = wv.set_bounds(fill(&self.window));
-                let _ = wv.set_visible(true); // also resumes a suspended page
+                let _ = wv.set_visible(true);
+                wake(wv);
                 let _ = wv.focus();
             }
             self.session.service = SERVICES[i].id.into();
@@ -1154,6 +1179,36 @@ impl App {
                 }
             }
             Ev::Quit => self.quit = true,
+            Ev::UpdateFound(v) => {
+                if self.update.is_none() {
+                    self.update = Some(update::Dialog::new(target, &self.window, &self.sh, &v));
+                }
+            }
+            Ev::UpdateDialog(cmd) => match cmd.as_str() {
+                "later" => self.update = None,
+                "drag" => {
+                    if let Some(d) = &self.update {
+                        let _ = d.window.drag_window();
+                    }
+                }
+                "update" => {
+                    if let Some(d) = &self.update {
+                        let (v, p) = (d.version.clone(), self.sh.proxy.clone());
+                        std::thread::spawn(move || {
+                            let _ = p.send_event(match update::download(&v).and_then(update::Staged::launch) {
+                                Ok(()) => Ev::Quit,
+                                Err(e) => Ev::UpdateFailed(e),
+                            });
+                        });
+                    }
+                }
+                _ => {}
+            },
+            Ev::UpdateFailed(e) => {
+                if let Some(d) = &self.update {
+                    d.failed(&e);
+                }
+            }
             Ev::Mini(body) => {
                 if let Ok(msg) = serde_json::from_str(&body) {
                     self.mini_cmd(target, msg);
@@ -1279,24 +1334,8 @@ fn run_update(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
 fn run_update_once(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
     let status = match update::check(dir, force) {
         Ok(Some(v)) => {
-            let question = format!(
-                "Screenhall {v} is available (you have {}).\n\nUpdate now? Screenhall closes and opens again where you left off.",
-                update::CURRENT
-            );
-            if !update::ask(&question) {
-                format!("Screenhall {v} is available.")
-            } else {
-                match update::download(&v).and_then(update::Staged::launch) {
-                    Ok(()) => {
-                        let _ = proxy.send_event(Ev::Quit);
-                        return;
-                    }
-                    Err(e) => {
-                        update::tell(&e);
-                        e
-                    }
-                }
-            }
+            let _ = proxy.send_event(Ev::UpdateFound(v.clone()));
+            format!("Screenhall {v} is available.")
         }
         Ok(None) => format!("Screenhall {} is up to date.", update::CURRENT),
         Err(e) => e,
@@ -1387,6 +1426,8 @@ fn main() {
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
                 if window_id == app.window.id() {
                     app.quit = true;
+                } else if app.update.as_ref().is_some_and(|d| d.window.id() == window_id) {
+                    app.update = None;
                 } else if app.pip.as_ref().is_some_and(|p| p.window.id() == window_id) {
                     if let Some(src) = app.pip.as_ref().map(|p| p.src) {
                         app.command(src, "pause", ());

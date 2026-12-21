@@ -27,6 +27,8 @@ const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video
     return { t: main ? main.currentTime : 0, playing: vs.some(v => !v.paused && !v.ended), href: location.href }; })()";
 /// Windows closed within this many seconds of each other count as one "close all windows".
 const BURST_GAP: f64 = 2.0;
+/// How long a hidden, paused tab stays awake before it is suspended.
+const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Debug)]
 pub enum YtEv {
@@ -99,8 +101,9 @@ pub struct Yt {
     order: Vec<WindowId>,
     closed: Vec<Closed>,
     live: HashMap<u64, WebView>,
-    /// Hidden tabs that are not suspended yet, because their video was still playing.
-    awake: HashSet<u64>,
+    /// Hidden tabs that are not suspended yet, and since when they are hidden. A paused one sleeps
+    /// after SLEEP_AFTER, so that switching back within that time is instant.
+    awake: HashMap<u64, Instant>,
     /// The tab a small window shows or controls; it must not be suspended.
     pub held: Option<u64>,
     /// The tab whose WebView is in the picture-in-picture window.
@@ -152,7 +155,7 @@ impl Yt {
             order: Vec::new(),
             closed: s.closed.into_iter().map(|saved| Closed { saved, at: None }).collect(),
             live: HashMap::new(),
-            awake: HashSet::new(),
+            awake: HashMap::new(),
             held: None,
             floating: None,
         }
@@ -223,7 +226,7 @@ impl Yt {
         if let Some(wv) = self.live.get(&id) {
             let _ = wv.set_visible(false);
             let _ = wv.reparent(self.main.hwnd());
-            self.awake.insert(id);
+            self.awake.insert(id, Instant::now());
         }
     }
 
@@ -378,15 +381,16 @@ impl Yt {
         let wv = &self.live[&id];
         let _ = wv.set_bounds(content_rect(w, self.sidebar()));
         let _ = wv.set_visible(true);
+        crate::wake(wv);
         let _ = wv.focus();
         self.render_bar(wid);
     }
 
-    /// Hides a tab. It stays awake while its video plays and is suspended once it is paused.
+    /// Hides a tab. It stays awake while its video plays and is suspended a while after it is paused.
     fn leave(&mut self, id: u64) {
         let Some(wv) = self.live.get(&id) else { return };
         let _ = wv.set_visible(false);
-        self.awake.insert(id);
+        self.awake.insert(id, Instant::now());
         self.poll(id);
     }
 
@@ -592,7 +596,8 @@ impl Yt {
     pub fn reload(&self) {
         if let Some(w) = self.wins.get(&self.host) {
             if let Some(wv) = w.tabs.list.get(w.tabs.active).and_then(|t| self.live.get(&t.id)) {
-                let _ = wv.evaluate_script("location.reload()");
+                crate::wake(wv);
+                let _ = wv.reload();
             }
         }
     }
@@ -646,7 +651,13 @@ impl Yt {
             }
             BarCmd::Back => self.script(wid, "history.back()"),
             BarCmd::Forward => self.script(wid, "history.forward()"),
-            BarCmd::Reload => self.script(wid, "location.reload()"),
+            // Not a script: a page that hangs would not run it.
+            BarCmd::Reload => {
+                if let Some(wv) = self.wins[&wid].shown.and_then(|id| self.live.get(&id)) {
+                    crate::wake(wv);
+                    let _ = wv.reload();
+                }
+            }
             BarCmd::Key { key } => self.key(target, wid, &key),
         }
     }
@@ -793,7 +804,7 @@ impl Yt {
                 if model::allowed(&s.href) {
                     tab.url = s.href;
                 }
-                if self.awake.contains(&id) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
+                if self.awake.get(&id).is_some_and(|t| t.elapsed() >= SLEEP_AFTER) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
                     self.awake.remove(&id);
                     if let Some(wv) = self.live.get(&id) {
                         crate::suspend(wv);
@@ -815,7 +826,7 @@ impl Yt {
     /// Positions of every running tab (shown or playing in the background), then save.
     pub fn tick(&self) {
         let shown = self.wins.values().filter_map(|w| w.shown);
-        let running: HashSet<u64> = shown.chain(self.awake.iter().copied()).chain(self.floating).collect();
+        let running: HashSet<u64> = shown.chain(self.awake.keys().copied()).chain(self.floating).collect();
         running.into_iter().for_each(|id| self.poll(id));
         self.save();
     }
