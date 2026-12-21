@@ -111,19 +111,23 @@ pub struct Yt {
 }
 
 /// `sidebar`: width of the tab list on the left (Settings::sidebar).
-fn content_rect(w: &Win, sidebar: f64) -> Rect {
+/// The tab list's width and whether it is at the right.
+type Side = (f64, bool);
+
+fn content_rect(w: &Win, (sidebar, right): Side) -> Rect {
     let size = logical_size(&w.window);
-    let left = if w.fullscreen { 0.0 } else { sidebar };
+    let bar = if w.fullscreen { 0.0 } else { sidebar };
     Rect {
-        position: LogicalPosition::new(left, 0.0).into(),
-        size: LogicalSize::new((size.width - left).max(0.0), size.height).into(),
+        position: LogicalPosition::new(if right { 0.0 } else { bar }, 0.0).into(),
+        size: LogicalSize::new((size.width - bar).max(0.0), size.height).into(),
     }
 }
 
-fn bar_rect(w: &Win, sidebar: f64) -> Rect {
+fn bar_rect(w: &Win, (sidebar, right): Side) -> Rect {
     let size = logical_size(&w.window);
     let width = if w.fullscreen { 0.0 } else { sidebar };
-    Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(width, size.height).into() }
+    let x = if right { (size.width - width).max(0.0) } else { 0.0 };
+    Rect { position: LogicalPosition::new(x, 0.0).into(), size: LogicalSize::new(width, size.height).into() }
 }
 
 /// (makes sound, is muted). Sound counts as playing while muted, too.
@@ -161,8 +165,9 @@ impl Yt {
         }
     }
 
-    fn sidebar(&self) -> f64 {
-        self.sh.settings.borrow().youtube.sidebar()
+    fn side(&self) -> Side {
+        let s = &self.sh.settings.borrow().youtube;
+        (s.sidebar(), s.right)
     }
 
     /// Puts YouTube into Screenhall's window; the first time this also opens last session's windows.
@@ -276,7 +281,7 @@ impl Yt {
             .with_background_color(BG)
             .with_bounds(Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),
-                size: LogicalSize::new(self.sidebar(), logical_size(&window).height).into(),
+                size: LogicalSize::new(self.side().0, logical_size(&window).height).into(),
             })
             .with_ipc_handler(move |req| {
                 let _ = p.send_event(Ev::Yt(YtEv::Bar(wid, req.body().clone())));
@@ -294,7 +299,7 @@ impl Yt {
         let Some(i) = w.tabs.index_of(id) else { return };
         let tab = &w.tabs.list[i];
         let settings = self.sh.settings.borrow();
-        let rect = content_rect(w, settings.youtube.sidebar());
+        let rect = content_rect(w, (settings.youtube.sidebar(), settings.youtube.right));
         let script = format!("window.__yt = {};\n{PAGE_JS}", serde_json::to_string(&settings.youtube).unwrap());
         let service = crate::model::youtube();
         let (p1, p2, p3) = (self.sh.proxy.clone(), self.sh.proxy.clone(), self.sh.proxy.clone());
@@ -379,7 +384,7 @@ impl Yt {
         }
         let w = &self.wins[&wid];
         let wv = &self.live[&id];
-        let _ = wv.set_bounds(content_rect(w, self.sidebar()));
+        let _ = wv.set_bounds(content_rect(w, self.side()));
         let _ = wv.set_visible(true);
         crate::wake(wv);
         let _ = wv.focus();
@@ -472,13 +477,14 @@ impl Yt {
     /// anywhere else it becomes a window of its own.
     fn detach(&mut self, target: &Target, wid: WindowId, i: usize, x: f64, y: f64) {
         let Some(id) = self.wins.get(&wid).and_then(|w| w.tabs.list.get(i)).map(|t| t.id) else { return };
-        let sidebar = self.sidebar();
+        let (sidebar, right) = self.side();
         let over = self.wins.iter().find(|(other, w)| {
             **other != wid
                 && (self.visible || **other != self.host)
                 && client_origin(&w.window).is_some_and(|o| {
                     let size = logical_size(&w.window);
-                    x >= o.x - 8.0 && x <= o.x + sidebar + 8.0 && y >= o.y - 8.0 && y <= o.y + size.height + 8.0
+                    let left = if right { o.x + size.width - sidebar } else { o.x };
+                    x >= left - 8.0 && x <= left + sidebar + 8.0 && y >= o.y - 8.0 && y <= o.y + size.height + 8.0
                 })
         });
         if let Some((&to, w)) = over {
@@ -557,7 +563,7 @@ impl Yt {
             })
             .collect();
         let settings = &self.sh.settings.borrow().youtube;
-        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width });
+        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width, "right": settings.right });
         let _ = w.bar.evaluate_script(&format!("render({data})"));
     }
 
@@ -713,9 +719,9 @@ impl Yt {
 
     pub fn layout(&self, wid: WindowId) {
         let Some(w) = self.wins.get(&wid) else { return };
-        let sidebar = self.sidebar();
-        let _ = w.bar.set_bounds(bar_rect(w, sidebar));
-        let r = content_rect(w, sidebar);
+        let side = self.side();
+        let _ = w.bar.set_bounds(bar_rect(w, side));
+        let r = content_rect(w, side);
         for t in w.tabs.list.iter().filter(|t| self.floating != Some(t.id)) {
             if let Some(wv) = self.live.get(&t.id) {
                 let _ = wv.set_bounds(r);

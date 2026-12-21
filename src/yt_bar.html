@@ -102,6 +102,11 @@
   #grip::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background var(--ease); }
   #grip:hover::after, #grip:active::after { background: var(--accent); }
   .collapsed #grip { display: none; }
+  /* Tab list at the right: border, accent line and resize edge change sides. */
+  .right body { border-right: 0; border-left: 1px solid var(--tab-border); }
+  .side.right .tab.active::before { left: auto; right: -1px; }
+  .right #grip { right: auto; left: 0; }
+  .right #grip::after { right: auto; left: 0; }
   #toast {
     position: absolute; right: 8px; top: 5px; height: 30px; padding: 0 12px; display: flex; align-items: center;
     border-radius: var(--radius); background: var(--error-bg); color: var(--error-text);
@@ -142,6 +147,7 @@
     if (drag) { pending = data; return; } // never rebuild under the user's finger
     const { tabs, active } = data;
     document.documentElement.classList.toggle("collapsed", data.collapsed);
+    document.documentElement.classList.toggle("right", data.right);
     document.getElementById("collapse").setAttribute("aria-expanded", !data.collapsed);
     const { scrollLeft, scrollTop } = tabsEl;
     tabsEl.replaceChildren(...tabs.map((t, i) => tabEl(t, i, i === active)));
@@ -260,14 +266,19 @@
     toastTimer = setTimeout(() => { toastEl.classList.remove("show"); plus.classList.remove("error"); }, 2500);
   };
 
-  // The right edge resizes the list; the window follows live, the width is saved on release.
+  // The inner edge resizes the list; the window follows live, the width is saved on release.
   const grip = document.getElementById("grip");
   const MIN = 160, MAX = 480;
-  let sizing = false, frame = 0;
-  const width = (e) => Math.round(Math.min(MAX, Math.max(MIN, e.clientX)));
+  let sizing = null, frame = 0;
+  // Measured on the screen: the list itself moves while a list at the right is resized.
+  const width = (e) => {
+    const moved = e.screenX - sizing.x;
+    const right = document.documentElement.classList.contains("right");
+    return Math.round(Math.min(MAX, Math.max(MIN, sizing.width + (right ? -moved : moved))));
+  };
   grip.onpointerdown = (e) => {
     if (e.button !== 0) return;
-    sizing = true;
+    sizing = { x: e.screenX, width: innerWidth };
     grip.setPointerCapture(e.pointerId);
   };
   grip.onpointermove = (e) => {
@@ -276,10 +287,10 @@
   };
   grip.onpointerup = grip.onpointercancel = (e) => {
     if (!sizing) return;
-    sizing = false;
     cancelAnimationFrame(frame);
     frame = 0;
     send({ cmd: "width", width: width(e), done: true });
+    sizing = null;
   };
 
   document.getElementById("collapse").onclick = () => send({ cmd: "collapse" });

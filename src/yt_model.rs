@@ -102,11 +102,13 @@ pub struct Settings {
     pub collapsed: bool,
     /// A tab whose page is created on a video (restored, opened in the background) starts paused.
     pub paused: bool,
+    /// The tab list sits at the right of the window instead of the left.
+    pub right: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 100, quality: "auto".into(), theater: false, width: 240.0, collapsed: false, paused: false }
+        Settings { volume: 100, quality: "auto".into(), theater: false, width: 240.0, collapsed: false, paused: false, right: false }
     }
 }
 
@@ -120,7 +122,7 @@ impl Settings {
         self
     }
 
-    /// Width of the tab list on the left.
+    /// Width of the tab list.
     pub fn sidebar(&self) -> f64 {
         if self.collapsed { SIDEBAR_COLLAPSED } else { self.width }
     }
@@ -427,7 +429,7 @@ mod tests {
 
     #[test]
     fn settings_are_sanitized() {
-        let s = Settings { volume: 250, quality: "hd9999".into(), theater: true, width: 9000.0, collapsed: true, paused: true }.sanitized();
+        let s = Settings { volume: 250, quality: "hd9999".into(), theater: true, width: 9000.0, collapsed: true, paused: true, right: true }.sanitized();
         assert_eq!((s.volume, s.quality.as_str(), s.theater), (100, "auto", true));
         assert_eq!(s.sidebar(), SIDEBAR_COLLAPSED);
         let open = Settings { collapsed: false, ..s };

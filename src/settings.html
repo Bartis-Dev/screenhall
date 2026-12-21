@@ -194,6 +194,8 @@
         row("Theater mode", "Wide player, for pages opened from now on", toggle("theater", "Theater mode", y.theater, set(y, "theater"))),
         row("Start tabs paused", "Restored tabs and tabs opened in the background wait for you to press play", toggle("paused", "Start tabs paused", y.paused, set(y, "paused"))),
         h("div.stack", {}, label("Quality", "Best available up to this; lower if the video does not offer it"), pills("quality", "Default quality", state.qualities, y.quality, set(y, "quality"))))),
+      section("Tab list", card(h("div.stack", {}, label("Side", "You can also collapse the list to thumbnails with the button at its top"),
+        pills("side", "Side of the tab list", [["left", "Left"], ["right", "Right"]], y.right ? "right" : "left", (v) => set(y, "right")(v === "right"))))),
       section("Recently closed windows",
         state.closed.length
           ? card(...state.closed.map((titles, i) => h("div.row", {},

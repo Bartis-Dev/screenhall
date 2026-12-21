@@ -863,8 +863,9 @@ impl App {
         let hint = self.handle.step((p.x, p.y), inside, now);
         let open = self.overlay == Overlay::Open;
         let over_dock = open && near(LogicalSize::new(self.dock_length(), DOCK_HOLD));
-        // YouTube's tab list lies under a zone at the left; there only the very edge opens the dock.
-        let tabs_below = place.edge == Edge::Left && self.page == Some(Page::Service(model::youtube()));
+        // YouTube's tab list lies under a zone at its side; there only the very edge opens the dock.
+        let tabs_side = if self.sh.settings.borrow().youtube.right { Edge::Right } else { Edge::Left };
+        let tabs_below = place.edge == tabs_side && self.page == Some(Page::Service(model::youtube()));
         let zone = if tabs_below { LogicalSize::new(ZONE.width, EDGE) } else { ZONE };
         let open = self.hover.step(inside && (across < EDGE || near(zone)), over_dock, now).unwrap_or(open);
         self.show_overlay(if open { Overlay::Open } else if hint { Overlay::Handle } else { Overlay::Hidden });
