@@ -176,7 +176,9 @@
     const away = [["pip", "Picture in picture"], ["mini", music ? "Mini player" : "Mini player, sound only"], ["sound", "Keep playing"], ["pause", "Pause"]];
     const panel = [
       section("Playback", card(h("div.stack", {}, label(`When you leave ${v.name} while it plays`, music ? "The mini player shows cover, title, controls and the position" : "Trailers and previews are always paused"),
-        pills("away", "When you switch away", music ? away.slice(1) : away, s.away, set(s, "away"))))),
+        pills("away", "When you switch away", music ? away.slice(1) : away, s.away, set(s, "away"))),
+        music ? h("div.stack", {}, label("When something else starts to play", "The mini player's X closes it at any time"),
+          pills("others", "When something else starts to play", [["pause", "Pause, keep the mini player"], ["keep", "Keep playing"], ["close", "Pause and close it"]], s.others, set(s, "others"))) : null)),
       section("Page", card(
         row("Zoom", null, range("zoom", "Zoom", { min: 50, max: 200, step: 5, value: s.zoom, unit: " %" }, set(s, "zoom"))),
         row("Reload", "If the page hangs or looks broken", button("reload", "Reload", () => send({ cmd: "reload", id: v.id }))))),
@@ -190,6 +192,7 @@
       section("Every new video", card(
         row("Volume", "Set when a video starts", range("volume", "Default volume", { min: 0, max: 100, step: 1, value: y.volume, unit: " %" }, set(y, "volume"))),
         row("Theater mode", "Wide player, for pages opened from now on", toggle("theater", "Theater mode", y.theater, set(y, "theater"))),
+        row("Start tabs paused", "Restored tabs and tabs opened in the background wait for you to press play", toggle("paused", "Start tabs paused", y.paused, set(y, "paused"))),
         h("div.stack", {}, label("Quality", "Best available up to this; lower if the video does not offer it"), pills("quality", "Default quality", state.qualities, y.quality, set(y, "quality"))))),
       section("Recently closed windows",
         state.closed.length

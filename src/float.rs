@@ -111,6 +111,18 @@ pub fn follow(w: &Window, main: &Window, dx: i32, dy: i32) {
     let _ = unsafe { SetWindowPos(hwnd(w), None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE) };
 }
 
+/// Moves `w` off `other` when they overlap: above it if there is room, else beside it.
+pub fn stack(w: &Window, other: &Window) {
+    let (Ok(a), sa, Ok(b), sb) = (w.outer_position(), w.outer_size(), other.outer_position(), other.outer_size()) else { return };
+    let (aw, ah, bw, bh) = (sa.width as i32, sa.height as i32, sb.width as i32, sb.height as i32);
+    if a.x >= b.x + bw || b.x >= a.x + aw || a.y >= b.y + bh || b.y >= a.y + ah {
+        return;
+    }
+    let gap = (MARGIN * w.scale_factor()) as i32;
+    let (x, y) = if b.y - gap - ah >= 0 { (a.x, b.y - gap - ah) } else { (b.x - gap - aw, a.y) };
+    let _ = unsafe { SetWindowPos(hwnd(w), None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE) };
+}
+
 impl Pip {
     pub fn new(target: &Target, main: &Window, inside: bool, src: Src, title: &str, aspect: f64, at: Option<[f64; 3]>) -> Pip {
         let aspect = if aspect > 0.2 { aspect } else { 16.0 / 9.0 };

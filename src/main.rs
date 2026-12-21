@@ -13,7 +13,7 @@ mod youtube;
 mod yt_model;
 
 use float::{Mini, Pip};
-use model::{Away, DockPlace, Edge, Handle, Hover, Kind, Media, Popup, SERVICES, Session, Settings, Where};
+use model::{Away, DockPlace, Edge, Handle, Hover, Kind, Media, Others, Popup, SERVICES, Session, Settings, Where};
 use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -466,9 +466,7 @@ impl App {
         }
         self.page = Some(to);
         if let Page::Service(i) = to {
-            if self.small().and_then(|s| self.service_of(s)) == Some(i) {
-                self.close_small();
-            }
+            self.close_service(i);
             if i == model::youtube() {
                 self.yt.show(target);
             } else {
@@ -519,13 +517,34 @@ impl App {
         }
     }
 
-    /// What the open small window shows or controls.
-    fn small(&self) -> Option<Src> {
-        self.pip.as_ref().map(|p| p.src).or(self.mini.as_ref().map(|m| m.src))
+    /// Whether a small window shows or controls `src`. A picture and a mini player of another
+    /// service can be open at the same time (music paused or playing on during a video).
+    fn shows(&self, src: Src) -> bool {
+        self.pip.as_ref().is_some_and(|p| p.src == src) || self.mini.as_ref().is_some_and(|m| m.src == src)
+    }
+
+    /// Closes the small windows of `src`.
+    fn close_of(&mut self, src: Src) {
+        if self.pip.as_ref().is_some_and(|p| p.src == src) {
+            self.close_pip();
+        }
+        if self.mini.as_ref().is_some_and(|m| m.src == src) {
+            self.close_mini();
+        }
+    }
+
+    /// Closes the small windows of service `i`, any of its YouTube tabs included.
+    fn close_service(&mut self, i: usize) {
+        for src in [self.pip.as_ref().map(|p| p.src), self.mini.as_ref().map(|m| m.src)].into_iter().flatten() {
+            if self.service_of(src) == Some(i) {
+                self.close_of(src);
+            }
+        }
     }
 
     fn open_pip(&mut self, target: &Target, src: Src) {
-        self.close_small();
+        self.close_pip();
+        self.close_of(src);
         let (Some(i), Some(wv)) = (self.service_of(src), self.view(src)) else { return };
         let aspect = self.media.get(&src).map_or(0.0, |m| m.aspect);
         self.command(src, "pip", true);
@@ -536,11 +555,15 @@ impl App {
         if let Src::Tab(id) = src {
             (self.yt.held, self.yt.floating) = (Some(id), Some(id));
         }
+        if let Some(m) = &self.mini {
+            float::stack(&pip.window, &m.window);
+        }
         self.pip = Some(pip);
     }
 
     fn open_mini(&mut self, target: &Target, src: Src) {
-        self.close_small();
+        self.close_mini();
+        self.close_of(src);
         let Some(i) = self.service_of(src) else { return };
         let inside = self.sh.settings.borrow().float.of(i) == Where::App;
         let mini = Mini::new(target, &self.window, inside, &self.sh, src, &icons::html(i), self.session.mini);
@@ -550,13 +573,24 @@ impl App {
         if let Src::Tab(id) = src {
             self.yt.held = Some(id);
         }
+        if let Some(p) = &self.pip {
+            float::stack(&mini.window, &p.window);
+        }
         self.mini = Some(mini);
     }
 
-    /// Closes the small window. A page in it goes back into Screenhall's window, hidden.
-    fn close_small(&mut self) {
+    fn close_mini(&mut self) {
         self.remember_small();
-        self.mini = None;
+        if let Some(m) = self.mini.take() {
+            if matches!(m.src, Src::Tab(_)) {
+                self.yt.held = None;
+            }
+        }
+    }
+
+    /// Closes the picture. Its page goes back into Screenhall's window, hidden.
+    fn close_pip(&mut self) {
+        self.remember_small();
         if let Some(pip) = self.pip.take() {
             self.command(pip.src, "pip", false);
             match pip.src {
@@ -570,8 +604,10 @@ impl App {
                     }
                 }
             }
+            if matches!(pip.src, Src::Tab(_)) {
+                self.yt.held = None;
+            }
         }
-        self.yt.held = None;
     }
 
     fn remember_small(&mut self) {
@@ -614,10 +650,14 @@ impl App {
             // Two YouTube tabs may play at the same time, like in a browser; then the small
             // window stays with the first one.
             if let Some(old) = old.filter(|o| !matches!((o, src), (Src::Tab(_), Src::Tab(_)))) {
-                if self.small() == Some(old) {
-                    self.close_small();
+                match self.yielding(old, src) {
+                    Others::Keep => {}
+                    Others::Pause => self.command(old, "pause", ()),
+                    Others::Close => {
+                        self.close_of(old);
+                        self.command(old, "pause", ());
+                    }
                 }
-                self.command(old, "pause", ());
             }
         }
         if let Some(mini) = self.mini.as_ref().filter(|x| x.src == src) {
@@ -628,6 +668,17 @@ impl App {
         self.media.insert(src, m);
         if on_changed {
             self.update_mute();
+        }
+    }
+
+    /// What `old` does now that `new` starts to play. Only music gives way gently, as set for it;
+    /// a music service set to play on also lets the other play on when it starts itself.
+    fn yielding(&self, old: Src, new: Src) -> Others {
+        let music = |s: Src| self.service_of(s).filter(|&i| SERVICES[i].kind == Kind::Music).map(|i| self.sh.settings.borrow().of(i).others);
+        match (music(old), music(new)) {
+            (Some(o), _) => o,
+            (None, Some(Others::Keep)) => Others::Keep,
+            _ => Others::Close,
         }
     }
 
@@ -653,9 +704,7 @@ impl App {
 
     /// A page is gone for good.
     fn forget(&mut self, src: Src) {
-        if self.small() == Some(src) {
-            self.close_small();
-        }
+        self.close_of(src);
         self.media.remove(&src);
         self.now = self.now.filter(|&s| s != src);
         self.update_mute();
@@ -687,10 +736,10 @@ impl App {
         }
     }
 
-    /// The small window that lives inside Screenhall's window, if any.
-    fn inner_small(&self) -> Option<&Window> {
+    /// The small windows that live inside Screenhall's window.
+    fn inner_small(&self) -> impl Iterator<Item = &Window> {
         let pip = self.pip.as_ref().filter(|p| p.inside).map(|p| &p.window);
-        pip.or(self.mini.as_ref().filter(|m| m.inside).map(|m| &m.window))
+        pip.into_iter().chain(self.mini.as_ref().filter(|m| m.inside).map(|m| &m.window))
     }
 
     /// Screenhall's window moved: the dock and a small window inside it come along.
@@ -702,7 +751,7 @@ impl App {
         let now = self.window.outer_position().map(|p| (p.x, p.y)).unwrap_or_default();
         let (dx, dy) = (now.0 - self.at.0, now.1 - self.at.1);
         self.at = now;
-        if let Some(w) = self.inner_small() {
+        for w in self.inner_small() {
             float::follow(w, &self.window, dx, dy);
         }
         self.place_dock();
@@ -711,7 +760,7 @@ impl App {
     fn layout(&self, id: WindowId) {
         if id == self.window.id() {
             self.place_dock();
-            if let Some(w) = self.inner_small() {
+            for w in self.inner_small() {
                 float::follow(w, &self.window, 0, 0);
             }
             for (i, wv) in self.views.iter().enumerate() {
@@ -985,9 +1034,7 @@ impl App {
 
     /// A service taken out of the dock gives its memory back.
     fn unload(&mut self, i: usize) {
-        if self.small().and_then(|s| self.service_of(s)) == Some(i) {
-            self.close_small();
-        }
+        self.close_service(i);
         if i == model::youtube() {
             self.yt.unload();
         } else if self.views[i].take().is_some() {
@@ -1011,7 +1058,7 @@ impl App {
             "sound" => self.open_mini(target, src),
             "close" => {
                 self.command(src, "pause", ());
-                self.close_small();
+                self.close_pip();
             }
             _ => {}
         }
@@ -1036,7 +1083,7 @@ impl App {
                 let _ = mini.window.drag_window();
             }
             "open" => self.open_src(target, mini.src),
-            "close" => self.close_small(),
+            "close" => self.close_mini(),
             cmd @ ("toggle" | "prev" | "next" | "seek") => self.command(mini.src, cmd, msg.value),
             _ => {}
         }
@@ -1119,7 +1166,7 @@ impl App {
             }
             Ev::Playing(i, playing) => {
                 let playing = playing || self.media.get(&Src::Service(i)).is_some_and(|m| m.playing);
-                if !playing && self.small() != Some(Src::Service(i)) && self.awake.remove(&i) {
+                if !playing && !self.shows(Src::Service(i)) && self.awake.remove(&i) {
                     if let Some(wv) = &self.views[i] {
                         suspend(wv);
                     }
@@ -1341,12 +1388,12 @@ fn main() {
                 if window_id == app.window.id() {
                     app.quit = true;
                 } else if app.pip.as_ref().is_some_and(|p| p.window.id() == window_id) {
-                    if let Some(src) = app.small() {
+                    if let Some(src) = app.pip.as_ref().map(|p| p.src) {
                         app.command(src, "pause", ());
                     }
-                    app.close_small();
+                    app.close_pip();
                 } else if app.mini.as_ref().is_some_and(|m| m.window.id() == window_id) {
-                    app.close_small();
+                    app.close_mini();
                 } else {
                     app.yt.close_window(window_id);
                 }

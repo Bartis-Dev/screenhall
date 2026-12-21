@@ -269,7 +269,7 @@ impl Yt {
         let p = self.sh.proxy.clone();
         let bar = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
             .with_additional_browser_args(&self.sh.args)
-            .with_html(BAR_HTML)
+            .with_html(BAR_HTML.replace("/*LOGO*/", &crate::icons::url(crate::model::youtube())))
             .with_background_color(BG)
             .with_bounds(Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),

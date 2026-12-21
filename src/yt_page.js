@@ -34,8 +34,26 @@
     return levels.find((l) => ORDER.indexOf(l) >= ORDER.indexOf(wanted)) || levels[levels.length - 1];
   };
 
+  // A page created on a video (a restored tab, one opened in the background) waits for play;
+  // videos chosen inside the tab afterwards start as usual.
+  let holdId = cfg().paused && location.pathname === "/watch" ? new URLSearchParams(location.search).get("v") : null;
+  const hold = (p, id) => {
+    if (id !== holdId) return;
+    holdId = null;
+    p.pauseVideo();
+    // YouTube may still start it once its own autoplay kicks in; a press on play after this counts.
+    let left = 8;
+    const again = setInterval(() => {
+      if (p.getPlayerState?.() === 1) p.pauseVideo();
+      if (--left <= 0) clearInterval(again);
+    }, 250);
+    const stop = () => clearInterval(again);
+    addEventListener("pointerdown", stop, { once: true, capture: true });
+    addEventListener("keydown", stop, { once: true, capture: true });
+  };
+
   // Returns true once the player was ready and the defaults are applied.
-  const applyDefaults = () => {
+  const applyDefaults = (id) => {
     const p = document.getElementById("movie_player");
     if (!p || typeof p.getAvailableQualityLevels !== "function") return false;
     const levels = p.getAvailableQualityLevels();
@@ -50,6 +68,7 @@
       p.setVolume(c.volume);
       if (c.volume > 0 && p.isMuted()) p.unMute();
     }
+    hold(p, id);
     send({ applied: { wanted: c.quality, picked: q, levels, volume: p.getVolume() } });
     return true;
   };
@@ -64,7 +83,7 @@
     clearInterval(timer);
     let tries = 0;
     timer = setInterval(() => {
-      if (applyDefaults() || ++tries > 60) {
+      if (applyDefaults(id) || ++tries > 60) {
         clearInterval(timer);
         applied = id;
       }

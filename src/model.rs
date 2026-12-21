@@ -136,17 +136,33 @@ pub enum Away {
     Pause,
 }
 
+/// What a music service does when something else starts to play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Others {
+    /// Pauses; its mini player stays open.
+    #[default]
+    Pause,
+    /// Plays on alongside.
+    Keep,
+    /// Pauses and closes its mini player.
+    Close,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ServiceSettings {
     pub enabled: bool,
     pub away: Away,
     /// Percent.
     pub zoom: u16,
+    /// Music services only.
+    #[serde(default)]
+    pub others: Others,
 }
 
 impl ServiceSettings {
     fn new(s: &Service) -> Self {
-        ServiceSettings { enabled: s.on, away: if s.kind == Music { Away::Mini } else { Away::Pip }, zoom: 100 }
+        ServiceSettings { enabled: s.on, away: if s.kind == Music { Away::Mini } else { Away::Pip }, zoom: 100, others: Others::Pause }
     }
 }
 
@@ -503,7 +519,7 @@ mod tests {
         let s = serde_json::from_str::<Settings>(json).unwrap().sanitized();
         assert!(s.gpu);
         assert_eq!(s.services.len(), SERVICES.len());
-        assert_eq!(s.of(0), &ServiceSettings { enabled: false, away: Away::Pause, zoom: 200 });
+        assert_eq!(s.of(0), &ServiceSettings { enabled: false, away: Away::Pause, zoom: 200, others: Others::Pause });
         assert_eq!(s.services["spotify"].away, Away::Mini, "music has no picture");
         assert_eq!(s.dock().first(), index("prime").as_ref());
         assert_eq!(Settings::default().dock().len(), 8);
