@@ -32,6 +32,8 @@ const BURST_GAP: f64 = 2.0;
 pub enum YtEv {
     Bar(WindowId, String),
     Title(u64, String),
+    /// A title from YouTube's oEmbed, for a tab whose page is not created yet.
+    Named(u64, String),
     Open(u64, String),
     State(u64, String),
     /// A tab started or stopped making sound, or was (un)muted.
@@ -279,6 +281,7 @@ impl Yt {
             .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
             .build_as_child(&*window)
             .expect("create tab bar");
+        fetch_titles(&self.sh.proxy, tabs.list.iter().filter(|t| t.title.is_empty()).map(|t| (t.id, t.url.clone())).collect());
         self.wins.insert(wid, Win { window, bar, tabs, shown: None, fullscreen: false });
         self.layout(wid);
     }
@@ -763,9 +766,22 @@ impl Yt {
                     self.render_bar(wid);
                 }
             }
+            YtEv::Named(id, title) => {
+                if let Some((wid, i)) = self.find(id) {
+                    let tab = &mut self.wins.get_mut(&wid).unwrap().tabs.list[i];
+                    // The page itself may have named the tab meanwhile, or gone elsewhere.
+                    if tab.title.is_empty() {
+                        tab.title = title;
+                        self.render_bar(wid);
+                    }
+                }
+            }
             YtEv::Open(from, url) => {
                 if let Some((wid, _)) = self.find(from) {
-                    self.wins.get_mut(&wid).unwrap().tabs.open_background(&url);
+                    let tabs = &mut self.wins.get_mut(&wid).unwrap().tabs;
+                    let at = tabs.open_background(&url);
+                    let tab = &tabs.list[at];
+                    fetch_titles(&self.sh.proxy, vec![(tab.id, tab.url.clone())]);
                     self.render_bar(wid);
                 }
             }
@@ -841,4 +857,35 @@ fn clipboard_text() -> Option<String> {
         let _ = CloseClipboard();
         text
     }
+}
+
+/// Titles for tabs that have no page yet (restored, or opened in the background), so the tab list
+/// shows names instead of addresses. YouTube's oEmbed answers for videos and shorts, without a key.
+fn fetch_titles(proxy: &tao::event_loop::EventLoopProxy<Ev>, tabs: Vec<(u64, String)>) {
+    let tabs: Vec<_> = tabs.into_iter().filter(|(_, u)| u.contains("/watch?") || u.contains("/shorts/")).collect();
+    if tabs.is_empty() {
+        return;
+    }
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        for (id, url) in tabs {
+            if let Some(title) = oembed_title(&url) {
+                let _ = p.send_event(Ev::Yt(YtEv::Named(id, title)));
+            }
+        }
+    });
+}
+
+fn oembed_title(url: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let out = std::process::Command::new(format!(r"{windir}\System32\curl.exe"))
+        .args(["-sf", "--globoff", "--proto", "=https", "-m", "10", "--max-filesize", "65536", "--get"])
+        .args(["--data-urlencode", &format!("url={url}"), "--data", "format=json", "https://www.youtube.com/oembed"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let title = v["title"].as_str()?.trim();
+    (!title.is_empty()).then(|| title.to_string())
 }
