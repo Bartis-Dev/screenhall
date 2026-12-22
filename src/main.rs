@@ -203,6 +203,8 @@ struct App {
     page: Option<Page>,
     /// Hidden services that still play.
     awake: HashSet<usize>,
+    /// Services put to sleep since they were last on screen.
+    slept: HashSet<usize>,
     /// Services whose page asked for fullscreen (the player's own button).
     page_fullscreen: HashSet<usize>,
     /// F11.
@@ -322,6 +324,13 @@ fn wake(wv: &WebView) {
     }
 }
 
+/// Runs in a page that slept. Spotify learns over a connection what plays on other devices (Spotify
+/// Connect), and after a sleep that connection is stale: buttons still reach the phone, but title and
+/// play state stay old. Its page connects anew when the browser reports that it is online again.
+fn after_sleep(id: &str) -> Option<&'static str> {
+    (id == "spotify").then_some("window.dispatchEvent(new Event('online'))")
+}
+
 /// Reports the page's own fullscreen and F11, which WebView2 takes for itself.
 fn hook(wv: &WebView, src: Src, proxy: &EventLoopProxy<Ev>) {
     let (p1, p2) = (proxy.clone(), proxy.clone());
@@ -429,6 +438,7 @@ impl App {
             update: None,
             page: None,
             awake: HashSet::new(),
+            slept: HashSet::new(),
             page_fullscreen: HashSet::new(),
             fullscreen: false,
             media: HashMap::new(),
@@ -548,6 +558,11 @@ impl App {
                 let _ = wv.set_bounds(fill(&self.window));
                 let _ = wv.set_visible(true);
                 wake(wv);
+                if self.slept.remove(&i) {
+                    if let Some(js) = after_sleep(SERVICES[i].id) {
+                        let _ = wv.evaluate_script(js);
+                    }
+                }
                 let _ = wv.focus();
             }
             self.session.service = SERVICES[i].id.into();
@@ -1144,6 +1159,7 @@ impl App {
             self.yt.unload();
         } else if self.views[i].take().is_some() {
             self.awake.remove(&i);
+            self.slept.remove(&i);
             self.page_fullscreen.remove(&i);
             self.forget(Src::Service(i));
         }
@@ -1320,6 +1336,7 @@ impl App {
                 if !playing && !self.shows(Src::Service(i)) && self.awake.remove(&i) {
                     if let Some(wv) = &self.views[i] {
                         suspend(wv, &self.sh.dir, SERVICES[i].id.into());
+                        self.slept.insert(i);
                     }
                 }
             }
@@ -1553,6 +1570,12 @@ mod tests {
         for (input, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
             assert_eq!(super::base64(input.as_bytes()), want);
         }
+    }
+
+    #[test]
+    fn only_spotify_reconnects_after_sleep() {
+        let ids: Vec<_> = super::SERVICES.iter().map(|s| s.id).filter(|id| super::after_sleep(id).is_some()).collect();
+        assert_eq!(ids, ["spotify"]);
     }
 
     #[test]
