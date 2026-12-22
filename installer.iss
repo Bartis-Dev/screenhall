@@ -41,7 +41,8 @@ Source: "target\release\screenhall.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; Same path Screenhall's own "Show in Start menu" switch uses, so the switch shows it as on.
-Name: "{autoprograms}\Screenhall"; Filename: "{app}\screenhall.exe"
+; An update keeps the user's choice: the entry comes back only if it is still there.
+Name: "{autoprograms}\Screenhall"; Filename: "{app}\screenhall.exe"; Check: not IsUpdate or StartMenuEntryExists
 Name: "{autodesktop}\Screenhall"; Filename: "{app}\screenhall.exe"; Tasks: desktopicon
 
 [Run]
@@ -57,6 +58,11 @@ Type: files; Name: "{userstartup}\Screenhall.lnk"
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
+function StartMenuEntryExists: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{autoprograms}\Screenhall.lnk'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

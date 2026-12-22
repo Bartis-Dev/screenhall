@@ -15,7 +15,9 @@ tabs lacks:
 
 Netflix, Prime Video, Disney+, HBO Max, Crunchyroll, Twitch, YouTube and Spotify are in the dock
 from the start. Apple TV, Paramount+, WOW, RTL+, Joyn, DAZN, ARD Mediathek, ZDF, ARTE, Plex, Kick,
-YouTube Music and SoundCloud can be switched on in the settings.
+YouTube Music, SoundCloud, Apple Music, the live TV of waipu.tv, Zattoo, Pluto TV, MagentaTV and
+MagentaSport, and your own Jellyfin server can be switched on in the settings. Jellyfin asks for
+the server's address (like `http://192.168.1.5:8096`) when you first open it.
 
 ## Install
 
@@ -44,7 +46,7 @@ Sign in once per service inside Screenhall; the sign-ins are kept.
 | Move the dock | drag its frame to any edge of the window and along it |
 | Reorder the icons | drag an icon along the dock |
 | Settings | the gear at the end of the dock |
-| Fullscreen | F11, or the player's own button |
+| Fullscreen | the corners button at the end of the dock, F11, or the player's own button |
 | Picture in picture | switch to another service while a film plays; hover it for the buttons |
 | Mini player | the cover opens the service again, the cross hides the player and keeps playing |
 
@@ -65,6 +67,20 @@ hold a default volume, quality and theater mode.
 | Close tab | middle click on it, or Ctrl+W |
 | Switch tabs | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 |
 | Reopen a closed window | Ctrl+Shift+T |
+
+### Passwords with Bitwarden
+
+The browser extension of a password manager cannot reach into Screenhall, but the Bitwarden
+desktop app can type a login into it (app autofill, also called autotype; Windows only, needs
+Bitwarden Premium). Bitwarden picks the login by the window title, which Screenhall sets to the
+service you look at: `Netflix - Screenhall`.
+
+1. In the Bitwarden desktop app: Settings > turn on **Enable app autofill** (older versions:
+   **Enable autotype shortcut**).
+2. Add a website (URI) to each login: `apptitle://Netflix`, `apptitle://Prime Video`, and so on,
+   with the name as it stands in the dock.
+3. In Screenhall, click into the service's username field and press Ctrl+Alt+B (or the shortcut
+   you set in Bitwarden). It types username, Tab and password.
 
 ## Your data and the network
 
@@ -117,4 +133,5 @@ MIT, see [LICENSE](LICENSE).
 
 Screenhall is an independent project and not affiliated with or endorsed by any of these
 services. Their names and logos belong to their owners; the logos in `assets/icons` are included
-only to label each service in the dock.
+only to label each service in the dock. The Jellyfin logo is by the Jellyfin contributors, under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

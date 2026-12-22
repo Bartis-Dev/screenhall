@@ -45,6 +45,13 @@ const PAGE_JS: &str = include_str!("page.js");
 const MEDIA_JS: &str = include_str!("media.js");
 const DOCK_HTML: &str = include_str!("dock.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
+const THEME_CSS: &str = include_str!("theme.css");
+const TIP_JS: &str = include_str!("tip.js");
+
+/// A page with the shared design tokens and tooltips at its THEME marker.
+pub fn themed(html: &str) -> String {
+    html.replacen("<!--THEME-->", &format!("<style>{THEME_CSS}</style><script>{TIP_JS}</script>"), 1)
+}
 /// Set for the process that takes over on "Restart now": wait until this one is gone.
 const WAIT_PID: &str = "SCREENHALL_WAIT_PID";
 /// Depth of the dock window into Screenhall's window, with room for magnified tiles and the
@@ -121,10 +128,11 @@ enum Ev {
     UpdateStatus(String),
     /// A newer version was found.
     UpdateFound(String),
-    /// From the update window: "later", "update" or "drag".
+    /// From the update window: "later", "update", "cancel" or "drag".
     UpdateDialog(String),
     /// Downloading or starting the new version failed.
     UpdateFailed(String),
+    UpdateProgress(u8),
     /// An update was started: save and quit.
     Quit,
 }
@@ -168,8 +176,8 @@ struct Shared {
 }
 
 impl Shared {
-    fn save_settings(&self, s: &Settings) {
-        let _ = model::save_json(&self.dir.join("settings.json"), s);
+    fn save_settings(&self, s: &Settings) -> std::io::Result<()> {
+        model::save_json(&self.dir.join("settings.json"), s)
     }
 }
 
@@ -244,7 +252,7 @@ fn media_script(i: usize) -> String {
 fn describe(services: impl Iterator<Item = usize>) -> serde_json::Value {
     let one = |i: usize| {
         let s = &SERVICES[i];
-        serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind, "tile": s.tile, "icon": icons::url(i), "glyph": icons::glyph(i) })
+        serde_json::json!({ "id": s.id, "name": s.name, "kind": s.kind, "tile": s.tile, "icon": icons::url(i), "glyph": icons::glyph(i), "server": s.url.is_empty() })
     };
     services.map(one).collect()
 }
@@ -279,6 +287,14 @@ fn suspend(wv: &WebView) {
         Ok(())
     }));
     let _ = unsafe { core.TrySuspend(&handler) };
+}
+
+/// Whether the page can go back and forward.
+pub fn history(wv: &WebView) -> (bool, bool) {
+    let (core, mut back, mut forward) = (wv.webview(), BOOL::default(), BOOL::default());
+    let _ = unsafe { core.CanGoBack(&mut back) };
+    let _ = unsafe { core.CanGoForward(&mut forward) };
+    (back.as_bool(), forward.as_bool())
 }
 
 /// Wakes a page that `suspend` put to sleep; showing it does that too, but not always in time.
@@ -360,7 +376,7 @@ impl App {
             let built = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
                 .with_additional_browser_args(&sh.args)
                 .with_html(
-                    DOCK_HTML
+                    themed(DOCK_HTML)
                         .replace("/*SERVICES*/ []", &script_json(&describe(sh.settings.borrow().dock().into_iter())))
                         .replace("/*EDGE*/ \"top\"", &serde_json::json!(sh.settings.borrow().dock.edge).to_string()),
                 )
@@ -418,10 +434,14 @@ impl App {
 
     fn build_view(&mut self, i: usize) {
         let service = &SERVICES[i];
+        let address = self.sh.settings.borrow().address(i).unwrap_or_default();
+        // A home server (Jellyfin) may speak plain http, but only its own pages may load that way.
+        let home = model::origin(&address).to_string() + "/";
+        let home = if home.starts_with("http://") { home } else { String::new() };
         let (p1, p2) = (self.sh.proxy.clone(), self.sh.proxy.clone());
         let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
             .with_additional_browser_args(&self.sh.args)
-            .with_url(service.url)
+            .with_url(&address)
             .with_initialization_script_for_main_only(PAGE_JS, true)
             .with_initialization_script_for_main_only(media_script(i), true)
             .with_background_color(BG)
@@ -431,7 +451,9 @@ impl App {
             })
             // Sign-in and payment hop across many hosts, so any https page may load. Links into
             // other apps (store, desktop clients) are dropped.
-            .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("about:"))
+            .with_navigation_handler(move |url| {
+                url.starts_with("https://") || url.starts_with("about:") || (!home.is_empty() && (url + "/").starts_with(&home))
+            })
             .with_new_window_req_handler(move |url, _| match model::popup(service, &url) {
                 Popup::SignIn => NewWindowResponse::Allow,
                 Popup::Here => {
@@ -481,6 +503,12 @@ impl App {
     }
 
     fn go(&mut self, target: &Target, to: Page) {
+        // Jellyfin before the user entered a server: its settings, where the address goes.
+        if let Page::Service(i) = to {
+            if self.sh.settings.borrow().address(i).is_none() {
+                return self.open_settings(target, Some(SERVICES[i].id));
+            }
+        }
         if self.page != Some(to) {
             match self.page {
                 Some(Page::Service(i)) => self.leave(target, i),
@@ -509,8 +537,11 @@ impl App {
         }
         self.apply_fullscreen();
         self.update_mute();
-        let id = if let Page::Service(i) = to { SERVICES[i].id } else { "settings" };
+        let (id, name) = if let Page::Service(i) = to { (SERVICES[i].id, SERVICES[i].name) } else { ("settings", "Settings") };
         let _ = self.dock.evaluate_script(&format!("setActive('{id}')"));
+        // Password managers that type into desktop apps (Bitwarden's Autotype) tell the services
+        // apart by the window title.
+        self.window.set_title(&format!("{name} - Screenhall"));
     }
 
     /// Hides a service. What it plays goes into a small window, plays on or stops, as set.
@@ -759,6 +790,30 @@ impl App {
         if on != self.window.fullscreen().is_some() {
             self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         }
+        let _ = self.dock.evaluate_script(&format!("setFullscreen({on})"));
+    }
+
+    /// The dock's fullscreen button: like F11 on the page on screen. Out of a page's own
+    /// fullscreen (the player's button) it leaves that one too.
+    fn toggle_fullscreen(&mut self) {
+        let on = self.window.fullscreen().is_some();
+        match self.page {
+            // As F11 there: the tab list goes away with it.
+            Some(Page::Service(i)) if i == model::youtube() => {
+                self.fullscreen = false;
+                self.yt.toggle_host_fullscreen();
+            }
+            Some(Page::Service(i)) => {
+                if on && self.page_fullscreen.contains(&i) {
+                    if let Some(wv) = &self.views[i] {
+                        let _ = wv.evaluate_script("document.fullscreenElement && document.exitFullscreen()");
+                    }
+                }
+                self.fullscreen = !on;
+            }
+            _ => self.fullscreen = !on,
+        }
+        self.apply_fullscreen();
     }
 
     /// The small windows that live inside Screenhall's window.
@@ -809,7 +864,8 @@ impl App {
 
     /// The dock's length with all its tiles at full size; DockPlace::rect shortens it to the window.
     fn dock_length(&self) -> f64 {
-        let tiles = self.sh.settings.borrow().dock().len() + 1;
+        // The services, then fullscreen and settings.
+        let tiles = self.sh.settings.borrow().dock().len() + 2;
         tiles as f64 * DOCK_TILE + DOCK_EDGES
     }
 
@@ -877,7 +933,7 @@ impl App {
         // Both buttons, because GetAsyncKeyState sees the physical ones and they may be swapped.
         if !down(VK_LBUTTON) && !down(VK_RBUTTON) {
             self.moving = false;
-            self.sh.save_settings(&self.sh.settings.borrow());
+            let _ = self.sh.save_settings(&self.sh.settings.borrow());
             let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
             return;
         }
@@ -911,7 +967,7 @@ impl App {
         let rest = s.order.iter().filter(|id| !moved.contains(id)).cloned();
         s.order = moved.iter().cloned().chain(rest).collect();
         *s = std::mem::take(&mut *s).sanitized();
-        self.sh.save_settings(&s);
+        let _ = self.sh.save_settings(&s);
         drop(s);
         self.refresh_dock();
         let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
@@ -961,7 +1017,7 @@ impl App {
             let p = self.sh.proxy.clone();
             let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
                 .with_additional_browser_args(&self.sh.args)
-                .with_html(SETTINGS_HTML)
+                .with_html(themed(SETTINGS_HTML))
                 .with_background_color(BG)
                 .with_bounds(fill(&self.window))
                 .with_ipc_handler(move |req| {
@@ -1013,8 +1069,8 @@ impl App {
                     self.go(target, Page::Service(i));
                     if i == model::youtube() {
                         self.yt.reload();
-                    } else if let Some(wv) = &self.views[i] {
-                        let _ = wv.load_url(SERVICES[i].url);
+                    } else if let (Some(wv), Some(url)) = (&self.views[i], self.sh.settings.borrow().address(i)) {
+                        let _ = wv.load_url(&url);
                     }
                 }
             }
@@ -1037,7 +1093,11 @@ impl App {
     }
 
     fn change_settings(&mut self, new: Settings) {
-        self.sh.save_settings(&new);
+        if let Err(e) = self.sh.save_settings(&new) {
+            if let Some(wv) = &self.settings_view {
+                let _ = wv.evaluate_script(&format!("showError({})", serde_json::json!(format!("Could not save the settings: {e}"))));
+            }
+        }
         let dock = new.dock();
         let old = self.sh.settings.replace(new);
         if old.dock() != dock {
@@ -1047,7 +1107,8 @@ impl App {
             self.dock_moved(old.dock.edge);
         }
         for i in 0..SERVICES.len() {
-            if !dock.contains(&i) {
+            // A new server address loads when the user opens the service the next time.
+            if !dock.contains(&i) || old.of(i).address != self.sh.settings.borrow().of(i).address {
                 self.unload(i);
             } else if let Some(wv) = &self.views[i] {
                 set_zoom(wv, self.sh.settings.borrow().of(i).zoom);
@@ -1124,6 +1185,7 @@ impl App {
             }
             Ev::Dock(id) if id == "move" => self.moving = true,
             Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
+            Ev::Dock(id) if id == "fullscreen" => self.toggle_fullscreen(),
             Ev::Dock(id) => match id.strip_prefix("settings") {
                 Some(tab) => {
                     self.open_settings(target, tab.strip_prefix(':'));
@@ -1194,17 +1256,32 @@ impl App {
                 }
                 "update" => {
                     if let Some(d) = &self.update {
-                        let (v, p) = (d.version.clone(), self.sh.proxy.clone());
+                        let (v, p, cancel) = (d.version.clone(), self.sh.proxy.clone(), d.cancel.clone());
+                        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
                         std::thread::spawn(move || {
-                            let _ = p.send_event(match update::download(&v).and_then(update::Staged::launch) {
+                            let shown = |percent| drop(p.send_event(Ev::UpdateProgress(percent)));
+                            let staged = update::download(&v, shown, &cancel);
+                            // A cancel that came too late for the download still stops the restart.
+                            let staged = staged.and_then(|s| if cancel.load(std::sync::atomic::Ordering::Relaxed) { Err("Cancelled".into()) } else { Ok(s) });
+                            let _ = p.send_event(match staged.and_then(update::Staged::launch) {
                                 Ok(()) => Ev::Quit,
                                 Err(e) => Ev::UpdateFailed(e),
                             });
                         });
                     }
                 }
+                "cancel" => {
+                    if let Some(d) = self.update.take() {
+                        d.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 _ => {}
             },
+            Ev::UpdateProgress(percent) => {
+                if let Some(d) = &self.update {
+                    d.progress(percent);
+                }
+            }
             Ev::UpdateFailed(e) => {
                 if let Some(d) = &self.update {
                     d.failed(&e);
@@ -1464,5 +1541,8 @@ mod tests {
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
+        for html in [super::DOCK_HTML, super::SETTINGS_HTML, crate::float::MINI_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
+            assert!(super::themed(html).contains("--accent: #7c8cff"), "a page without the THEME marker");
+        }
     }
 }

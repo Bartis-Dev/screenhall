@@ -2,12 +2,11 @@
 <html lang="en" data-edge="top">
 <meta charset="utf-8">
 <title>Dock</title>
+<!--THEME-->
 <style>
   :root {
+    /* Glass over the page instead of the solid surface of the other pages. */
     --surface: rgba(39, 39, 42, 0.95);
-    --line: rgba(255, 255, 255, 0.16);
-    --text: #f4f4f5;
-    --accent: #f4f4f5;
     --tile: 52px;
     --gap: 12px;
     --radius: 23%;
@@ -19,7 +18,7 @@
   [data-edge="right"] { --away: translateX(100px); }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: transparent; overflow: hidden; user-select: none; }
-  body { display: flex; justify-content: center; align-items: flex-start; padding-top: 12px; font: 500 12px "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--text); }
+  body { display: flex; justify-content: center; align-items: flex-start; padding-top: 12px; font: 500 12px var(--font); color: var(--text); }
   [data-edge="bottom"] body { align-items: flex-end; padding: 0 0 12px; }
   [data-edge="left"] body { justify-content: flex-start; align-items: center; padding: 0 0 0 12px; }
   [data-edge="right"] body { justify-content: flex-end; align-items: center; padding: 0 12px 0 0; }
@@ -76,13 +75,13 @@
   button[aria-current="true"]::after { opacity: 1; }
   .line { flex: none; width: 1px; height: calc(var(--tile) - 12px); background: var(--line); }
   [data-edge="left"] .line, [data-edge="right"] .line { width: calc(var(--tile) - 12px); height: 1px; }
-  #settings .icon { background: #3f3f46; }
-  #settings svg { width: 54%; height: 54%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tool .icon { background: var(--hover); }
+  .tool svg { width: 54%; height: 54%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   @media (prefers-reduced-motion: reduce) { nav, button, .handle { transition: none; } }
 </style>
 <div class="handle"></div>
-<nav aria-label="Services" title="Drag the frame to move the dock, drag an icon to reorder"></nav>
-<template id="gear"><button id="settings" data-id="settings" aria-label="Settings"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span><span class="name">Settings</span></button></template>
+<nav aria-label="Services" data-tip="Drag the frame to move the dock, drag an icon to reorder"></nav>
+<template id="gear"><button id="fullscreen" class="tool" data-id="fullscreen" aria-label="Fullscreen" aria-pressed="false"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></span><span class="name">Fullscreen</span></button><button id="settings" class="tool" data-id="settings" aria-label="Settings"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span><span class="name">Settings</span></button></template>
 <script>
   const nav = document.querySelector("nav");
   const root = document.documentElement;
@@ -127,7 +126,7 @@
   nav.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const tile = e.target.closest("button");
-    drag = { tile: tile && tile.id !== "settings" ? tile : null, frame: !tile, x: along(e), y: across(e), moved: false };
+    drag = { tile: tile && !tile.classList.contains("tool") ? tile : null, frame: !tile, x: along(e), y: across(e), moved: false };
     dragged = false;
   });
   nav.addEventListener("pointermove", (e) => {
@@ -156,7 +155,7 @@
     if (!d.moved || !d.tile) return;
     d.tile.classList.remove("dragged");
     d.tile.style.transform = "";
-    const services = tiles.filter((t) => t.id !== "settings");
+    const services = tiles.filter((t) => !t.classList.contains("tool"));
     const from = services.indexOf(d.tile);
     if (from < 0) return; // the icons were rebuilt meanwhile
     const at = along(e);
@@ -176,6 +175,20 @@
   // Called by the app.
   function setState(s) { document.body.className = s; if (s !== "open") rest(); }
   function setEdge(edge) { root.dataset.edge = edge; fit(); }
+  // Screenhall's fullscreen on or off: the button shows what a click does.
+  const EXPAND = '<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/>';
+  const SHRINK = '<path d="M3 8h3a2 2 0 0 0 2-2V3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M21 16h-3a2 2 0 0 0-2 2v3"/>';
+  let full = false;
+  function setFullscreen(on) {
+    full = on;
+    const b = document.getElementById("fullscreen");
+    if (!b) return;
+    const label = on ? "Exit fullscreen" : "Fullscreen";
+    b.setAttribute("aria-pressed", on);
+    b.setAttribute("aria-label", label);
+    b.querySelector(".name").textContent = label;
+    b.querySelector("svg").innerHTML = on ? SHRINK : EXPAND;
+  }
   function setActive(id) { active = id; tiles.forEach((el) => el.setAttribute("aria-current", el.dataset.id === id)); }
   // icon: the logo as a data URL; glyph: an SVG drawn small on the tile colour.
   function setServices(list) {
@@ -205,6 +218,7 @@
     tiles = [...nav.querySelectorAll("button")];
     fit();
     setActive(active);
+    setFullscreen(full);
   }
   setEdge(/*EDGE*/ "top");
   setServices(/*SERVICES*/ []);

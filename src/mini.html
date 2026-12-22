@@ -2,19 +2,12 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>Mini player</title>
+<!--THEME-->
 <style>
-  :root {
-    --surface: #18181b;
-    --hover: #3f3f46;
-    --track: #3f3f46;
-    --text: #f4f4f5;
-    --dim: #a1a1aa;
-    --radius: 8px;
-  }
   * { box-sizing: border-box; margin: 0; }
-  html, body { height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; }
+  html, body { height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font: 13px/1.35 var(--font); user-select: none; }
   body { display: flex; gap: 12px; padding: 12px; }
-  #art { flex: none; width: 96px; height: 96px; padding: 0; border: 0; border-radius: var(--radius); overflow: hidden; background: #27272a; cursor: pointer; display: grid; place-items: center; }
+  #art { flex: none; width: 96px; height: 96px; padding: 0; border: 0; border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-2); cursor: pointer; display: grid; place-items: center; }
   #art img { width: 100%; height: 100%; object-fit: cover; display: block; }
   #art svg { width: 55%; height: 55%; }
   #art img.glyph { padding: 22%; object-fit: contain; }
@@ -24,24 +17,25 @@
   .text { flex: 1; min-width: 0; }
   .text div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #title { font-weight: 600; }
-  #artist { color: var(--dim); min-height: 1.35em; }
+  #artist { color: var(--text-dim); min-height: 1.35em; }
   .controls { display: flex; justify-content: center; gap: 8px; margin: auto 0 2px; }
   button { font: inherit; color: var(--text); }
   .b { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; cursor: pointer; transition: background .12s; }
   .b:hover { background: var(--hover); }
-  .b:active { background: #52525b; }
+  .b:active { background: var(--surface-2); }
   .b:disabled { opacity: .3; cursor: default; background: none; }
   .b svg { width: 18px; height: 18px; fill: currentColor; }
-  #toggle { background: var(--text); color: var(--surface); }
-  #toggle:hover { background: #fff; }
-  #toggle:active { background: #d4d4d8; }
-  #close { width: 22px; height: 22px; margin: -4px -4px 0 0; color: var(--dim); }
+  #toggle { background: var(--accent); color: var(--on-accent); }
+  #toggle:hover { background: var(--accent-hover); }
+  #toggle:active { background: var(--accent-active); }
+  #close { width: 24px; height: 24px; margin: -5px -5px 0 0; color: var(--text-dim); }
+  #close:hover { color: var(--text); }
   #close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-  button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .time { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .time { display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
   .time.live input { visibility: hidden; }
-  input { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 12px; margin: 0; background: linear-gradient(var(--text), var(--text)) 0 50% / var(--fill, 0%) 4px no-repeat, linear-gradient(var(--track), var(--track)) 0 50% / 100% 4px no-repeat; cursor: pointer; }
-  input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--text); opacity: 0; transition: opacity .12s; }
+  input { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 12px; margin: 0; background: linear-gradient(var(--accent), var(--accent)) 0 50% / var(--fill, 0%) 4px no-repeat, linear-gradient(var(--hover), var(--hover)) 0 50% / 100% 4px no-repeat; cursor: pointer; }
+  input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); opacity: 0; transition: opacity .12s; }
   input:hover::-webkit-slider-thumb, input:focus-visible::-webkit-slider-thumb { opacity: 1; }
   input:disabled { cursor: default; }
   input:disabled::-webkit-slider-thumb { opacity: 0; }
@@ -82,12 +76,12 @@
 <main>
   <header>
     <div class="text"><div id="title"></div><div id="artist"></div></div>
-    <button id="close" class="b" title="Hide (keeps playing)" aria-label="Hide, keeps playing"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button id="close" class="b" data-tip="Hide (keeps playing)" aria-label="Hide, keeps playing"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
   <div class="controls">
-    <button id="prev" class="b" title="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg></button>
+    <button id="prev" class="b" data-tip="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg></button>
     <button id="toggle" class="b"><svg viewBox="0 0 24 24"><path/></svg></button>
-    <button id="next" class="b" title="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM5 5v14l9.5-7z"/></svg></button>
+    <button id="next" class="b" data-tip="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM5 5v14l9.5-7z"/></svg></button>
   </div>
   <div class="time"><span id="t"></span><input id="seek" type="range" min="0" max="1000" aria-label="Position"><span id="d"></span></div>
 </main>
@@ -112,9 +106,9 @@
   // Called by the app.
   window.render = (m, name) => {
     media = m;
-    $("title").textContent = $("title").title = m.title;
+    $("title").textContent = $("title").dataset.tip = m.title;
     $("artist").textContent = m.artist || name;
-    $("art").title = `Open ${name}`;
+    $("art").dataset.tip = `Open ${name}`;
     $("art").setAttribute("aria-label", `Open ${name}`);
     if (m.art !== art) {
       art = m.art;
@@ -128,8 +122,8 @@
       } else icon();
     }
     $("toggle").querySelector("path").setAttribute("d", m.playing ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5.5v13l11-6.5z");
-    $("toggle").title = m.playing ? "Pause" : "Play";
-    $("toggle").setAttribute("aria-label", $("toggle").title);
+    $("toggle").dataset.tip = m.playing ? "Pause" : "Play";
+    $("toggle").setAttribute("aria-label", $("toggle").dataset.tip);
     $("prev").disabled = !m.prev;
     $("next").disabled = !m.next;
     $("seek").disabled = !m.seek;

@@ -3,22 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>Settings</title>
+<!--THEME-->
 <style>
-  :root {
-    --bg: #09090b;
-    --surface: #18181b;
-    --surface-2: #27272a;
-    --border: #2e2e33;
-    --text: #f4f4f5;
-    --text-dim: #a1a1aa;
-    --accent: #f4f4f5;
-    --on-accent: #18181b;
-    --radius: 12px;
-    --radius-sm: 8px;
-    --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    --ease: 140ms ease;
-  }
-  @media (prefers-reduced-motion: reduce) { :root { --ease: 0ms linear; } }
   * { box-sizing: border-box; }
   html { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); user-select: none; }
   body { margin: 0; display: grid; grid-template-columns: 232px 1fr; height: 100vh; overflow: hidden; }
@@ -39,9 +25,10 @@
   .gear { box-shadow: none; }
   .gear svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
-  main { overflow-y: auto; scrollbar-gutter: stable; padding: 48px 32px 80px; }
+  main { overflow-y: auto; scrollbar-gutter: stable; padding: 32px 32px 80px; }
   #panel { max-width: 640px; margin: 0 auto; display: grid; gap: 36px; }
-  .head { display: flex; align-items: baseline; justify-content: space-between; }
+  /* Stays at the top, so "Saved" shows wherever the change was made. */
+  .head { position: sticky; top: -32px; z-index: 1; display: flex; align-items: baseline; justify-content: space-between; margin: -32px 0 -12px; padding: 48px 0 12px; background: var(--bg); }
   h1 { font-size: 24px; font-weight: 600; margin: 0; }
   h2 { font-size: 13px; font-weight: 600; color: var(--text-dim); margin: 0; }
   section { display: grid; gap: 10px; }
@@ -55,15 +42,16 @@
   .stack { padding: 16px 20px; display: grid; gap: 14px; }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; }
   .pill { border: 1px solid var(--border); background: transparent; border-radius: 999px; padding: 6px 14px; }
-  .pill:hover { background: var(--surface-2); }
+  .pill:hover { background: var(--surface-2); border-color: var(--hover); }
   .pill:active { background: var(--border); }
-  .pill[aria-checked="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .pill[aria-checked="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  .pill[aria-checked="true"]:hover { background: var(--accent-hover); }
   .range { display: flex; align-items: center; gap: 14px; min-width: 260px; }
   .range output { width: 6ch; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
-  input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(var(--accent), var(--accent)) 0/var(--fill, 100%) 100% no-repeat, #3f3f46; cursor: pointer; }
+  input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(var(--accent), var(--accent)) 0/var(--fill, 100%) 100% no-repeat, var(--hover); cursor: pointer; }
   input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 0; transition: transform var(--ease); }
   input[type=range]:hover::-webkit-slider-thumb, input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15); }
-  .switch { position: relative; width: 40px; height: 24px; border-radius: 12px; border: 0; background: #3f3f46; flex: none; }
+  .switch { position: relative; width: 40px; height: 24px; border-radius: 12px; border: 0; background: var(--hover); flex: none; }
   .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-dim); transition: transform var(--ease), background var(--ease); }
   .switch[aria-checked="true"] { background: var(--accent); }
   .switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--on-accent); }
@@ -73,12 +61,19 @@
   .what div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .what span { color: var(--text-dim); font-size: 13px; }
   .btn { border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-sm); padding: 7px 14px; flex: none; }
-  .btn:hover { background: #3f3f46; }
+  .btn:hover { background: var(--hover); }
   .btn:active { background: var(--surface); }
   .empty { padding: 20px; color: var(--text-dim); }
   .note { color: var(--text-dim); font-size: 13px; margin: 0; }
-  .note.error { color: #fca5a5; }
-  #saved { color: var(--text-dim); font-size: 13px; opacity: 0; transition: opacity var(--ease); }
+  .note.error { color: var(--error-text); }
+  .field { display: grid; gap: 8px; }
+  .inputs { display: flex; gap: 8px; }
+  input[type=text] { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 12px; user-select: text; transition: border-color var(--ease); }
+  input[type=text]:hover { border-color: var(--hover); }
+  input[type=text]:focus { border-color: var(--text-dim); outline: none; }
+  input[type=text][aria-invalid="true"] { border-color: var(--error); }
+  input::placeholder { color: var(--text-faint); }
+  #saved { color: var(--accent); font-size: 13px; font-weight: 600; opacity: 0; transition: opacity var(--ease); }
   #saved.show { opacity: 1; }
   ::-webkit-scrollbar { width: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--surface-2); border-radius: 5px; border: 2px solid var(--bg); }
@@ -152,14 +147,13 @@
           pills("edge", "Dock edge", [["top", "Top"], ["bottom", "Bottom"], ["left", "Left"], ["right", "Right"]], s.dock.edge, set(s.dock, "edge"))))),
       section("Small windows", card(
         ...[["picture", "Video", "Picture in picture and the mini player of services with video"],
-            ["music", "Music", "The mini player of Spotify, YouTube Music and SoundCloud"]].map(([group, text, hint]) =>
+            ["music", "Music", "The mini player of the music services"]].map(([group, text, hint]) =>
           h("div.stack", {}, label(text, hint),
             pills("float-" + group, text + " windows", [["window", "On top of all apps"], ["app", "Inside Screenhall"]], s.float[group], set(s.float, group)))))),
       section("Services in the dock", card(...state.services.map((v) => h("div.row.service", {}, icon(v), label(v.name),
         toggle("on-" + v.id, v.name, s.services[v.id].enabled, set(s.services[v.id], "enabled")))))),
       section("Windows", card(...[["startmenu", "Show in Start menu", "Find Screenhall in Windows search and pin it"], ["autostart", "Start with Windows", "Opens Screenhall when you sign in"]].map(
         ([kind, text, hint]) => row(text, hint, toggle(kind, text, state.shell[kind], (on) => { error = ""; send({ cmd: "shortcut", kind, on }); })))),
-        error ? h("p.note.error", { role: "alert" }, error) : null,
         h("p.note", {}, "Both entries point at this screenhall.exe. Moved the exe? Switch them off and on again.")),
       section("Updates", card(
         row(`Screenhall ${state.version}`, "Looks for a new version once a day on GitHub", h("button.btn", {
@@ -183,7 +177,33 @@
         row("Zoom", null, range("zoom", "Zoom", { min: 50, max: 200, step: 5, value: s.zoom, unit: " %" }, set(s, "zoom"))),
         row("Reload", "If the page hangs or looks broken", button("reload", "Reload", () => send({ cmd: "reload", id: v.id }))))),
     ];
-    return v.id === "youtube" ? [...youtube(), ...panel] : panel;
+    return v.id === "youtube" ? [...youtube(), ...panel] : v.server ? [server(v, s), ...panel] : panel;
+  }
+
+  // Same rules as model::server in the app, which has the last word.
+  function address(text) {
+    text = text.trim();
+    if (/\s/.test(text)) return null;
+    const url = (text.includes("://") ? text : "http://" + text).replace(/\/+$/, "");
+    return /^https?:\/\/[A-Za-z0-9.\-:[\]]+([/?#]|$)/.test(url) ? url : null;
+  }
+
+  function server(v, s) {
+    const input = h("input", { "data-key": "address", type: "text", value: s.address, placeholder: "http://192.168.1.5:8096", spellcheck: "false", "aria-label": "Server address", "aria-describedby": "address-note" });
+    const note = h("p.note", { id: "address-note" }, s.address ? `Opens ${s.address}` : `${v.name} opens once you enter your server's address.`);
+    const apply = () => {
+      const url = address(input.value);
+      if (url === null) {
+        input.setAttribute("aria-invalid", "true");
+        note.className = "note error";
+        note.textContent = "Enter an address like http://192.168.1.5:8096 or https://media.example.org";
+        return;
+      }
+      if (url !== s.address) set(s, "address")(url);
+    };
+    input.onkeydown = (e) => { if (e.key === "Enter") apply(); };
+    return section("Server", card(h("div.stack.field", {}, label("Address", `Where your ${v.name} server runs, with its port`),
+      h("div.inputs", {}, input, button("address-save", "Save", apply)), note)));
   }
 
   function youtube() {
@@ -217,6 +237,7 @@
     document.getElementById("tabs").replaceChildren(entry("general", "General", gear), ...shown.map((v) => entry(v.id, v.name, icon(v))));
     document.getElementById("panel").replaceChildren(
       h("div.head", {}, h("h1", {}, current ? current.name : "General"), h("span", { id: "saved", role: "status", "aria-live": "polite" }, "Saved")),
+      ...(error ? [h("p.note.error", { role: "alert" }, error)] : []),
       ...(current ? service(current) : general()));
     if (focus) document.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }

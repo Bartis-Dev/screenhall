@@ -78,6 +78,14 @@ pub const SERVICES: &[Service] = &[
     service("kick", "Kick", "https://kick.com/", &["kick.com"], icon!("kick.svg"), "#141517", Live, false),
     service("youtubemusic", "YouTube Music", "https://music.youtube.com/", &["youtube.com"], icon!("youtubemusic.png"), "#f03", Music, false),
     service("soundcloud", "SoundCloud", "https://soundcloud.com/discover", &["soundcloud.com"], icon!("soundcloud.png"), "#f50", Music, false),
+    service("applemusic", "Apple Music", "https://music.apple.com/", &["apple.com"], icon!("applemusic.png"), "#fff", Music, false),
+    service("waipu", "waipu.tv", "https://play.waipu.tv/", &["waipu.tv"], icon!("waipu.svg"), "#fff", Film, false),
+    service("zattoo", "Zattoo", "https://zattoo.com/live", &["zattoo.com"], icon!("zattoo.png"), "#000", Film, false),
+    service("plutotv", "Pluto TV", "https://pluto.tv/", &["pluto.tv"], icon!("plutotv.png"), "#000", Film, false),
+    service("magentatv", "MagentaTV", "https://web.magentatv.de/", &["magentatv.de", "telekom.de", "telekom.com"], icon!("magentatv.png"), "#e20074", Film, false),
+    service("magentasport", "MagentaSport", "https://www.magentasport.de/", &["magentasport.de", "telekom.de", "telekom.com"], icon!("magentasport.png"), "#e20074", Film, false),
+    // No address of its own: the page loads the server the user enters in its settings.
+    service("jellyfin", "Jellyfin", "", &[], icon!("jellyfin.svg"), "#101010", Film, false),
 ];
 
 /// YouTube is not a single page like the others but the tabs and windows in youtube.rs.
@@ -113,6 +121,28 @@ pub fn popup(service: &Service, url: &str) -> Popup {
     } else {
         Popup::External
     }
+}
+
+/// A server address as the user typed it ("192.168.1.5:8096", "https://media.example.org/"),
+/// cleaned up, or None if it is no web address. Without a scheme it is http, like a home server.
+pub fn server(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = text.split_once("://").unwrap_or(("http", text));
+    let rest = rest.trim_end_matches('/');
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Host and port only: no user info, nothing a browser would read differently.
+    let host_char = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+    let fine = matches!(scheme, "http" | "https") && !authority.is_empty() && authority.chars().all(host_char);
+    fine.then(|| format!("{scheme}://{rest}"))
+}
+
+/// "http://host:port" of an address that server() accepted.
+pub fn origin(address: &str) -> &str {
+    let start = address.find("://").map_or(0, |i| i + 3);
+    address[start..].find(['/', '?', '#']).map_or(address, |end| &address[..start + end])
 }
 
 fn within(host: &str, domain: &str) -> bool {
@@ -158,11 +188,14 @@ pub struct ServiceSettings {
     /// Music services only.
     #[serde(default)]
     pub others: Others,
+    /// Services without an address of their own (Jellyfin): the user's server.
+    #[serde(default)]
+    pub address: String,
 }
 
 impl ServiceSettings {
     fn new(s: &Service) -> Self {
-        ServiceSettings { enabled: s.on, away: if s.kind == Music { Away::Mini } else { Away::Pip }, zoom: 100, others: Others::Pause }
+        ServiceSettings { enabled: s.on, away: if s.kind == Music { Away::Mini } else { Away::Pip }, zoom: 100, others: Others::Pause, address: String::new() }
     }
 }
 
@@ -274,6 +307,7 @@ impl Settings {
         for s in SERVICES {
             let entry = self.services.entry(s.id.into()).or_insert_with(|| ServiceSettings::new(s));
             entry.zoom = entry.zoom.clamp(50, 200);
+            entry.address = server(&entry.address).unwrap_or_default();
             if s.kind == Music && entry.away == Away::Pip {
                 entry.away = Away::Mini;
             }
@@ -288,6 +322,14 @@ impl Settings {
         self.order = order;
         self.dock.at = if self.dock.at.is_finite() { self.dock.at.clamp(0.0, 1.0) } else { 0.5 };
         self
+    }
+
+    /// The page a service opens with: its own, or the server the user entered for it.
+    pub fn address(&self, i: usize) -> Option<String> {
+        match SERVICES[i].url {
+            "" => server(&self.of(i).address),
+            url => Some(url.into()),
+        }
     }
 
     pub fn of(&self, i: usize) -> &ServiceSettings {
@@ -508,9 +550,27 @@ mod tests {
     fn catalog_is_consistent() {
         for (i, s) in SERVICES.iter().enumerate() {
             assert_eq!(index(s.id), Some(i), "{} is listed twice", s.id);
-            assert_eq!(popup(s, s.url), Popup::Here, "{}: url outside its own hosts", s.id);
+            assert!(s.url.is_empty() || popup(s, s.url) == Popup::Here, "{}: url outside its own hosts", s.id);
             assert!(s.icon.starts_with(b"<svg") || s.icon.starts_with(b"\x89PNG"), "{}", s.id);
         }
+    }
+
+    #[test]
+    fn server_addresses() {
+        assert_eq!(server(" 192.168.1.5:8096/ ").as_deref(), Some("http://192.168.1.5:8096"));
+        assert_eq!(server("https://media.example.org/jf/").as_deref(), Some("https://media.example.org/jf"));
+        for bad in ["", "   ", "ftp://x", "http://", "https://user@host", "my server", "javascript:alert(1)", "http://a\\b"] {
+            assert_eq!(server(bad), None, "{bad}");
+        }
+        assert_eq!(origin("http://192.168.1.5:8096"), "http://192.168.1.5:8096");
+        assert_eq!(origin("https://media.example.org/jf"), "https://media.example.org");
+        let mut s = Settings::default().sanitized();
+        let jf = index("jellyfin").unwrap();
+        assert_eq!(s.address(jf), None);
+        s.services.get_mut("jellyfin").unwrap().address = "nas:8096".into();
+        assert_eq!(s.clone().sanitized().address(jf).as_deref(), Some("http://nas:8096"));
+        s.services.get_mut("jellyfin").unwrap().address = "not a url".into();
+        assert_eq!(s.sanitized().address(jf), None);
     }
 
     #[test]
@@ -519,7 +579,7 @@ mod tests {
         let s = serde_json::from_str::<Settings>(json).unwrap().sanitized();
         assert!(s.gpu);
         assert_eq!(s.services.len(), SERVICES.len());
-        assert_eq!(s.of(0), &ServiceSettings { enabled: false, away: Away::Pause, zoom: 200, others: Others::Pause });
+        assert_eq!(s.of(0), &ServiceSettings { enabled: false, away: Away::Pause, zoom: 200, others: Others::Pause, address: String::new() });
         assert_eq!(s.services["spotify"].away, Away::Mini, "music has no picture");
         assert_eq!(s.dock().first(), index("prime").as_ref());
         assert_eq!(Settings::default().dock().len(), 8);

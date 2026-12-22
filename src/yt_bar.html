@@ -2,9 +2,11 @@
 <html class="side">
 <head>
 <meta charset="utf-8">
+<!--THEME-->
 <style>
   :root {
-    /* Matches YouTube's dark theme so bar and page read as one surface. */
+    /* Surfaces match YouTube's dark theme so bar and page read as one; accent and the rest are
+       Screenhall's. */
     --bg: #0f0f0f;
     --hover: #272727;
     --tab: #1e1e1e;
@@ -13,14 +15,9 @@
     --tab-active: #454545;
     --text: #f1f1f1;
     --text-dim: #b3b3b3;
-    --accent: #3ea6ff;
     --error-bg: #3a1d1d;
-    --error-text: #ffb4ab;
     --radius: 8px;
-    --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    --ease: 120ms ease;
   }
-  @media (prefers-reduced-motion: reduce) { :root { --ease: 0ms linear; } }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
@@ -34,6 +31,7 @@
   }
   button:hover { background: var(--hover); color: var(--text); }
   button:active { background: var(--tab-active); }
+  button:disabled { opacity: .35; cursor: default; background: transparent; color: var(--text-dim); }
   button:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   /* Tabs and the + button share one row, so + always sits right after the last tab. */
@@ -62,11 +60,11 @@
   .tab.dragging { z-index: 1; transition: none; background: var(--tab-active); color: var(--text); }
   .tab.detaching { opacity: .5; }
   .tab .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.5; }
-  .tab .close { height: 22px; min-width: 22px; border-radius: 6px; visibility: hidden; }
+  .tab .close { height: 24px; min-width: 24px; border-radius: 6px; visibility: hidden; }
   .tab:hover .close, .tab.active .close { visibility: visible; }
   .tab .close svg { width: 12px; height: 12px; }
   .tab .close:hover, .tab .sound:hover { background: rgba(255, 255, 255, .16); }
-  .tab .sound { height: 22px; min-width: 22px; flex: none; border-radius: 6px; color: var(--accent); }
+  .tab .sound { height: 24px; min-width: 24px; flex: none; border-radius: 6px; color: var(--accent); }
   .tab .sound.muted { color: var(--error-text); }
   .tab .sound svg { width: 14px; height: 14px; }
   .thumb { display: none; }
@@ -119,18 +117,18 @@
 </head>
 <body>
   <div id="nav">
-  <button id="collapse" title="Collapse or expand the tab list" aria-label="Collapse or expand the tab list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
-  <button id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
-  <button id="forward" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
-  <button id="reload" title="Reload (F5)" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+  <button id="collapse" data-tip="Collapse or expand the tab list" aria-label="Collapse or expand the tab list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <button id="back" data-tip="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+  <button id="forward" data-tip="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+  <button id="reload" data-tip="Reload (F5)" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
   </div>
   <div id="strip">
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
-    <button id="new" title="New tab (Ctrl+T) &#10;Right click: open YouTube link from clipboard" aria-label="New tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="new" data-tip="New tab (Ctrl+T)&#10;Right click: open YouTube link from clipboard" aria-label="New tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
-  <button id="settings" title="Settings and closed windows" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <button id="settings" data-tip="Settings and closed windows" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   <div id="toast" role="status" aria-live="polite"></div>
-  <div id="grip" role="separator" aria-orientation="vertical" aria-label="Resize the tab list" title="Drag to resize"></div>
+  <div id="grip" role="separator" aria-orientation="vertical" aria-label="Resize the tab list" data-tip="Drag to resize"></div>
 <script>
   const send = (m) => window.ipc.postMessage(JSON.stringify(m));
   const tabsEl = document.getElementById("tabs");
@@ -149,8 +147,13 @@
     document.documentElement.classList.toggle("collapsed", data.collapsed);
     document.documentElement.classList.toggle("right", data.right);
     document.getElementById("collapse").setAttribute("aria-expanded", !data.collapsed);
+    document.getElementById("back").disabled = !data.back;
+    document.getElementById("forward").disabled = !data.forward;
     const { scrollLeft, scrollTop } = tabsEl;
+    // The rebuild must not take the keyboard focus away from the tab that had it.
+    const focused = document.activeElement?.closest?.(".tab")?.dataset.id;
     tabsEl.replaceChildren(...tabs.map((t, i) => tabEl(t, i, i === active)));
+    if (focused) tabsEl.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
     tabsEl.scrollLeft = scrollLeft;
     tabsEl.scrollTop = scrollTop;
     // Only follow the selection when it changed: titles and sound redraw the bar all the time.
@@ -171,7 +174,8 @@
     el.setAttribute("role", "tab");
     el.setAttribute("aria-selected", isActive);
     el.tabIndex = 0;
-    el.title = t.title;
+    el.dataset.id = t.id;
+    el.dataset.tip = t.title;
     const thumb = document.createElement("span");
     thumb.className = "thumb";
     const vid = videoId(t.url);
@@ -186,7 +190,7 @@
     const close = document.createElement("button");
     close.className = "close";
     close.innerHTML = closeIcon;
-    close.title = "Close (Ctrl+W)";
+    close.dataset.tip = "Close (Ctrl+W)";
     close.setAttribute("aria-label", "Close tab");
     close.tabIndex = -1;
     close.onpointerdown = (e) => e.stopPropagation();
@@ -196,8 +200,8 @@
       const sound = document.createElement("button");
       sound.className = "sound" + (t.muted ? " muted" : "");
       sound.innerHTML = t.muted ? mutedIcon : soundIcon;
-      sound.title = t.muted ? "Unmute tab" : "Mute tab";
-      sound.setAttribute("aria-label", sound.title);
+      sound.dataset.tip = t.muted ? "Unmute tab" : "Mute tab";
+      sound.setAttribute("aria-label", sound.dataset.tip);
       sound.onpointerdown = (e) => e.stopPropagation();
       sound.onkeydown = (e) => e.stopPropagation();
       sound.onclick = (e) => { e.stopPropagation(); send({ cmd: "mute", i }); };

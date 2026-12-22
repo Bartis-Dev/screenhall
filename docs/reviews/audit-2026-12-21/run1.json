@@ -1,0 +1,227 @@
+{
+  "summary": "One audit round: finders per unit by tier, duplicates removed, adversarial verification within an agent budget",
+  "agentCount": 5,
+  "logs": [
+    "3 findings after dedupe, 0 finders without result",
+    "verify batched: 3 confirmed, 0 contested, 0 rejected, 0 unverified"
+  ],
+  "result": {
+    "run": "R1",
+    "mode": "batched",
+    "finders": 4,
+    "dead": [],
+    "cleanUnits": [
+      "U4-ui"
+    ],
+    "findings": [
+      {
+        "title": "Silent update re-creates the Start menu shortcut the user switched off",
+        "file": "installer.iss",
+        "line": 46,
+        "severity": "minor",
+        "scenario": "The user turns off 'Show in Start menu' in Screenhall's settings. shortcut::set(\"startmenu\", false) deletes %APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Screenhall.lnk. The next self-update runs the setup with /SILENT /UPDATE=1. The [Icons] entry for {autoprograms}\\Screenhall has no Tasks condition, so it writes the same file again. The app's own switch then reads as on, so a decision stored only as the absence of the .lnk file is undone on every update.",
+        "evidence": "installer.iss [Icons]: `Name: \"{autoprograms}\\Screenhall\"; Filename: \"{app}\\screenhall.exe\"` is unconditional. src/shortcut.rs says 'The file itself is the setting, so nothing is stored in settings.json'. Nothing tells the installer to skip this entry on an update.",
+        "fix": "Skip the Start menu icon on updates when the file is absent. Add `Check: not IsUpdate or FileExists(ExpandConstant('{autoprograms}\\Screenhall.lnk'))` to the entry. A fresh install still creates it, and an update recreates it only if it still exists.",
+        "unit": "U1-update",
+        "id": "R1-01",
+        "status": "confirmed",
+        "verdicts": [
+          {
+            "id": "R1-01",
+            "real": true,
+            "severity": "minor",
+            "reason": "The installer.iss [Icons] entry for {autoprograms}\\Screenhall has no Tasks condition and no skip on update. The silent update (/UPDATE=1) runs it again and re-creates the .lnk that shortcut::set(\"startmenu\", false) deleted. The .lnk file is the only stored setting, so the switch reads as on again after every update. Nothing in the installer or in update.rs prevents this.",
+            "userVisible": true
+          }
+        ]
+      },
+      {
+        "title": "Failed writes of settings.json and session.json are silently dropped, the settings page still shows Saved",
+        "file": "src/main.rs",
+        "line": 172,
+        "severity": "minor",
+        "scenario": "settings.json or session.json cannot be written (disk full, antivirus lock on the .tmp or target file, read-only data folder). The user changes a setting. The in-memory settings are replaced, the page shows the Saved toast and redraws, but nothing is persisted. After the next start the old settings, dock order and last window geometry are back, with no message anywhere. The same swallow exists in save_session at line 666. Both ignore the Result of model::save_json.",
+        "evidence": "fn save_settings(&self, s: &Settings) { let _ = model::save_json(&self.dir.join(\"settings.json\"), s); } and fn save_session(&self) { let _ = model::save_json(...) }. The settings page (settings.html save(), around line 135) shows the Saved toast right after send({cmd:\"save\"}) without any reply from Rust.",
+        "fix": "Have save_settings return the io::Result. In change_settings, on Err, call showError on the settings view, the way SettingsCmd::Shortcut already does. At least log the error to crash.log or debug.log.",
+        "unit": "U2-core",
+        "id": "R1-02",
+        "status": "confirmed",
+        "verdicts": [
+          {
+            "id": "R1-02",
+            "real": true,
+            "severity": "minor",
+            "reason": "Both save_settings (main.rs:172) and save_session (main.rs:666) discard the Result of model::save_json, which can fail on the write or the rename. In-memory state is replaced and the page reports success, so a failed write is invisible. This matches the 'error swallowed so a failure reads as success' shape in the brief. It needs a failing disk or locked file, so it is rare and the impact is limited to settings that are not kept.",
+            "userVisible": true
+          }
+        ]
+      },
+      {
+        "title": "A minimized YouTube window is saved with garbage bounds and restores with its size and place lost",
+        "file": "src/youtube.rs",
+        "line": 841,
+        "severity": "minor",
+        "scenario": "The user minimizes a separate YouTube window. Within 5 s tick() calls save(). write_session() calls window_bounds(w) for every window in self.order, so the session file gets the Win32 minimized-window values, about [-32000,-32000,0,0]. The same happens if the user closes the minimized window from the taskbar, because close_window() also calls window_bounds(). On the next start, or on 'reopen closed window', new_window() sees on_screen(-32000,-32000) is false. It creates the window without a position and with an inner size of about 0x0, and only min_inner_size can lift that to 480x320. The window loses its remembered place and size. The next tick saves the lost values for good.",
+        "evidence": "window_bounds() only checks `if w.fullscreen || w.window.is_maximized() { return None; }`. It never checks is_minimized(). main.rs remember_window() (around line 652) does guard with `w.is_minimized()` for exactly this reason. outer_position() and inner_size() on a minimized tao window return the -32000 position and a 0x0 client area (from Win32 GetWindowRect/GetClientRect behaviour, not run here).",
+        "fix": "In window_bounds(), return None when `w.window.is_minimized()`, like the fullscreen and maximized cases. Better, keep the last good bounds for a minimized window.",
+        "unit": "U3-youtube",
+        "id": "R1-03",
+        "status": "confirmed",
+        "verdicts": [
+          {
+            "id": "R1-03",
+            "real": true,
+            "severity": "minor",
+            "reason": "window_bounds (youtube.rs:841) checks only fullscreen and is_maximized. A minimized Win32 window gives a -32000,-32000 position and a 0x0 client area. tick() runs save() periodically and close_window() calls it too, so the bad bounds are stored. On restore on_screen fails, the position is dropped, and the window is created at about 0x0 and then raised to the 480x320 minimum. main.rs remember_window guards is_minimized for the same reason, so the YouTube path is the sibling call site missing the guard. The effect is only a lost window size and place.",
+            "userVisible": true
+          }
+        ]
+      }
+    ],
+    "covered": [
+      {
+        "unit": "U1-update",
+        "lens": "AB",
+        "covered": "I read src/update.rs, src/update.html, installer.iss, release.yml, src/instance.rs, src/shortcut.rs and build.rs completely. I followed them into main.rs (the update dialog IPC and the download/launch thread, run_update, wait_for_old, the restart and shortcut commands), model::data_dir, Cargo.toml and assets/screenhall.rc. I checked that the release asset names match what the app downloads, that the version tag from GitHub is only used inside the owner's own repo, and the rollback path of the portable exe replacement. Everything except the one minor finding above held up."
+      },
+      {
+        "unit": "U2-core",
+        "lens": "AB",
+        "covered": "I read src/main.rs, src/model.rs and src/icons.rs in full. I followed the IPC messages (PageMsg, SettingsCmd, MiniMsg, Dock, Open) into page.js, media.js, settings.html, float.rs, youtube.rs (page, reopen, leave, land, unload, State) and shortcut.rs. I also followed the TrySuspend/Resume, pip/mini/yt.held, session and settings JSON handling, and dock geometry (including tao's DPI position handling) across those boundaries. Apart from the swallowed save errors, I found no defect that survived a refutation attempt."
+      },
+      {
+        "unit": "U3-youtube",
+        "lens": "AB",
+        "covered": "I read youtube.rs, yt_model.rs, yt_bar.html and yt_page.js in full. I followed the IPC and event paths into main.rs (Ev::Page, suspend/wake, pip/mini open and close, held/floating, unload, forget/Gone, open_external, save_json/load_json, on_screen). I tried to refute the floating/held/PiP races, the oEmbed curl call, URL allow-list bypasses and the session restore and reopen paths, and none survived except the minimized-window bounds issue."
+      },
+      {
+        "unit": "U4-ui",
+        "lens": "AB",
+        "covered": "I read all six files in full (dock.html, settings.html, mini.html, media.js, page.js, float.rs) and followed their IPC messages and scripts into main.rs: the Ev::Page, Ev::Mini, Ev::Dock and Ev::Settings handlers, pip_cmd, mini_cmd, open_pip, open_mini, close_pip, close_mini, close_of, leave, go, change_settings, reorder and report. I also read model.rs (Media, Settings::sanitized, DockPlace), icons.rs, the yt.held and yt.floating uses in youtube.rs, and the window-event loop. I tried to refute every candidate and none survived. Candidates I rejected: a mini render call that may arrive before the page has loaded (heals on the next report), yt.held being overwritten (not reachable, because go() closes both small windows), the pip window DPI placement (unproven), stack() ignoring monitor origins (too narrow), and fake media reports from pages (inherent in the design)."
+      }
+    ]
+  },
+  "workflowProgress": [
+    {
+      "type": "workflow_phase",
+      "index": 1,
+      "title": "Find"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 2,
+      "title": "Verify"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "find:U1-update:AB",
+      "phaseIndex": 1,
+      "phaseTitle": "Find",
+      "agentId": "ab646b668b9b563c2",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1797869032622,
+      "queuedAt": 1797869032605,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "I read src/update.rs, src/update.html, installer.iss, relea…",
+      "promptPreview": "Read C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge\\docs\\reviews\\audit-2026-12-21\\audit-brief.md first and follow it exactly.\n\nAudit unit \"U1-update\" in C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge. Files: src/update.rs,src/update.html,installer.iss,.github/workflows/release.yml,src/instance.rs,src/shortcut.rs,build.rs\nFocus: self-update download and launch, insta…",
+      "promptFramed": true,
+      "lastProgressAt": 1797869113983,
+      "tokens": 98040,
+      "toolCalls": 6,
+      "durationMs": 81358,
+      "resultPreview": "{\"findings\":[{\"title\":\"Silent update re-creates the Start menu shortcut the user switched off\",\"file\":\"installer.iss\",\"line\":46,\"severity\":\"minor\",\"scenario\":\"The user turns off 'Show in Start menu' in Screenhall's settings. shortcut::set(\\\"startmenu\\\", false) deletes %APPDATA%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Screenhall.lnk. The next self-update runs the setup with /SILENT /UPDATE=1. Th…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 2,
+      "label": "find:U2-core:AB",
+      "phaseIndex": 1,
+      "phaseTitle": "Find",
+      "agentId": "ac8eaac5a5a5dbc98",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1797869032623,
+      "queuedAt": 1797869032605,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "I read src/main.rs, src/model.rs and src/icons.rs in full. …",
+      "promptPreview": "Read C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge\\docs\\reviews\\audit-2026-12-21\\audit-brief.md first and follow it exactly.\n\nAudit unit \"U2-core\" in C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge. Files: src/main.rs,src/model.rs,src/icons.rs\nFocus: IPC from service pages, navigation and popup rules, small windows, settings/session files, dock geometry\n\nRead every …",
+      "promptFramed": true,
+      "lastProgressAt": 1797869278488,
+      "tokens": 154391,
+      "toolCalls": 21,
+      "durationMs": 244254,
+      "resultPreview": "{\"findings\":[{\"title\":\"Failed writes of settings.json and session.json are silently dropped, the settings page still shows Saved\",\"file\":\"src/main.rs\",\"line\":172,\"severity\":\"minor\",\"scenario\":\"settings.json or session.json cannot be written (disk full, antivirus lock on the .tmp or target file, read-only data folder). The user changes a setting. The in-memory settings are replaced, the page shows …"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 3,
+      "label": "find:U3-youtube:AB",
+      "phaseIndex": 1,
+      "phaseTitle": "Find",
+      "agentId": "a0726afa932d9be87",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1797869032624,
+      "queuedAt": 1797869032606,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "I read youtube.rs, yt_model.rs, yt_bar.html and yt_page.js …",
+      "promptPreview": "Read C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge\\docs\\reviews\\audit-2026-12-21\\audit-brief.md first and follow it exactly.\n\nAudit unit \"U3-youtube\" in C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge. Files: src/youtube.rs,src/yt_model.rs,src/yt_bar.html,src/yt_page.js\nFocus: tab model, tab windows, suspend timing, oEmbed curl, bar IPC, session restore\n\nRead every …",
+      "promptFramed": true,
+      "lastProgressAt": 1797869264687,
+      "tokens": 147186,
+      "toolCalls": 16,
+      "durationMs": 230452,
+      "resultPreview": "{\"findings\":[{\"title\":\"A minimized YouTube window is saved with garbage bounds and restores with its size and place lost\",\"file\":\"src/youtube.rs\",\"line\":841,\"severity\":\"minor\",\"scenario\":\"The user minimizes a separate YouTube window. Within 5 s tick() calls save(). write_session() calls window_bounds(w) for every window in self.order, so the session file gets the Win32 minimized-window values, abo…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 4,
+      "label": "find:U4-ui:AB",
+      "phaseIndex": 1,
+      "phaseTitle": "Find",
+      "agentId": "af0f9216d2a8647e7",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1797869032624,
+      "queuedAt": 1797869032606,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "I read all six files in full (dock.html, settings.html, min…",
+      "promptPreview": "Read C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge\\docs\\reviews\\audit-2026-12-21\\audit-brief.md first and follow it exactly.\n\nAudit unit \"U4-ui\" in C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge. Files: src/dock.html,src/settings.html,src/mini.html,src/media.js,src/page.js,src/float.rs\nFocus: page scripts in service pages, dock and settings UI logic, mini player, s…",
+      "promptFramed": true,
+      "lastProgressAt": 1797869208858,
+      "tokens": 146860,
+      "toolCalls": 15,
+      "durationMs": 174622,
+      "resultPreview": "{\"findings\":[],\"covered\":\"I read all six files in full (dock.html, settings.html, mini.html, media.js, page.js, float.rs) and followed their IPC messages and scripts into main.rs: the Ev::Page, Ev::Mini, Ev::Dock and Ev::Settings handlers, pip_cmd, mini_cmd, open_pip, open_mini, close_pip, close_mini, close_of, leave, go, change_settings, reorder and report. I also read model.rs (Media, Settings::…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 5,
+      "label": "verify:batch1",
+      "phaseIndex": 2,
+      "phaseTitle": "Verify",
+      "agentId": "a2cfd63a50ceb0aa4",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1797869278500,
+      "queuedAt": 1797869278496,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Read C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge\\docs\\reviews\\audit-2026-12-21\\audit-brief.md first and follow it exactly.\n\nReviewers claim these defects in C:\\Users\\Bartis\\Desktop\\coding\\projects\\privat-projects\\lounge:\n[\n {\n  \"id\": \"R1-01\",\n  \"unit\": \"U1-update\",\n  \"title\": \"Silent update re-creates the Start menu shortcut the user switched off\",\n  \"file\": \"installer.iss\",\n  \"…",
+      "promptFramed": true,
+      "lastProgressAt": 1797869296871,
+      "tokens": 84345,
+      "toolCalls": 5,
+      "durationMs": 18370,
+      "resultPreview": "{\"verdicts\":[{\"id\":\"R1-01\",\"real\":true,\"severity\":\"minor\",\"reason\":\"The installer.iss [Icons] entry for {autoprograms}\\\\Screenhall has no Tasks condition and no skip on update. The silent update (/UPDATE=1) runs it again and re-creates the .lnk that shortcut::set(\\\"startmenu\\\", false) deleted. The .lnk file is the only stored setting, so the switch reads as on again after every update. Nothing in …"
+    }
+  ],
+  "totalTokens": 630822,
+  "totalToolCalls": 63
+}

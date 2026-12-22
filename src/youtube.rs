@@ -18,7 +18,7 @@ use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEven
 use windows::core::{BOOL, Interface};
 use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
-const BAR_HTML: &str = include_str!("yt_bar.html");
+pub(crate) const BAR_HTML: &str = include_str!("yt_bar.html");
 const PAGE_JS: &str = include_str!("yt_page.js");
 // YouTube pages hold more than one <video> (the hover preview player too), so "playing" looks at
 // all of them and the position comes from the main player (#movie_player).
@@ -80,6 +80,8 @@ struct Win {
     shown: Option<u64>,
     /// The page asked for fullscreen.
     fullscreen: bool,
+    /// Place and size before the window was minimized, which reports garbage meanwhile.
+    last: std::cell::Cell<Option<[f64; 4]>>,
 }
 
 struct Closed {
@@ -216,6 +218,15 @@ impl Yt {
         self.wins.get(&self.host).is_some_and(|w| w.fullscreen)
     }
 
+    /// The dock's fullscreen button while YouTube is on screen: like F11 on its tab.
+    pub fn toggle_host_fullscreen(&mut self) {
+        let on = self.host_fullscreen();
+        if on {
+            self.script(self.host, "document.fullscreenElement && document.exitFullscreen()");
+        }
+        self.set_fullscreen(self.host, !on);
+    }
+
     /// Selects a tab of Screenhall's window, for when YouTube is shown next.
     pub fn select(&mut self, id: u64) {
         if let Some(w) = self.wins.get_mut(&self.host) {
@@ -277,7 +288,7 @@ impl Yt {
         let p = self.sh.proxy.clone();
         let bar = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
             .with_additional_browser_args(&self.sh.args)
-            .with_html(BAR_HTML.replace("/*LOGO*/", &crate::icons::url(crate::model::youtube())))
+            .with_html(crate::themed(BAR_HTML).replace("/*LOGO*/", &crate::icons::url(crate::model::youtube())))
             .with_background_color(BG)
             .with_bounds(Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),
@@ -290,7 +301,7 @@ impl Yt {
             .build_as_child(&*window)
             .expect("create tab bar");
         fetch_titles(&self.sh.proxy, tabs.list.iter().filter(|t| t.title.is_empty()).map(|t| (t.id, t.url.clone())).collect());
-        self.wins.insert(wid, Win { window, bar, tabs, shown: None, fullscreen: false });
+        self.wins.insert(wid, Win { window, bar, tabs, shown: None, fullscreen: false, last: Default::default() });
         self.layout(wid);
     }
 
@@ -563,7 +574,9 @@ impl Yt {
             })
             .collect();
         let settings = &self.sh.settings.borrow().youtube;
-        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width, "right": settings.right });
+        let shown = w.tabs.list.get(w.tabs.active).and_then(|t| self.live.get(&t.id));
+        let (back, forward) = shown.map_or((false, false), crate::history);
+        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width, "right": settings.right, "back": back, "forward": forward });
         let _ = w.bar.evaluate_script(&format!("render({data})"));
     }
 
@@ -623,7 +636,7 @@ impl Yt {
             BarCmd::Collapse => {
                 let mut s = self.sh.settings.borrow_mut();
                 s.youtube.collapsed = !s.youtube.collapsed;
-                self.sh.save_settings(&s);
+                let _ = self.sh.save_settings(&s);
                 drop(s);
                 self.layout_all();
                 let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
@@ -636,7 +649,7 @@ impl Yt {
                 self.layout_all();
                 if done {
                     // Also refreshes an open settings page, whose next save would bring the old width back.
-                    self.sh.save_settings(&self.sh.settings.borrow());
+                    let _ = self.sh.save_settings(&self.sh.settings.borrow());
                     let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
                 }
             }
@@ -842,10 +855,14 @@ fn window_bounds(w: &Win) -> Option<[f64; 4]> {
     if w.fullscreen || w.window.is_maximized() {
         return None;
     }
+    if w.window.is_minimized() {
+        return w.last.get();
+    }
     let f = w.window.scale_factor();
     let pos = w.window.outer_position().ok()?.to_logical::<f64>(f);
     let size = w.window.inner_size().to_logical::<f64>(f);
-    Some([pos.x, pos.y, size.width, size.height])
+    w.last.set(Some([pos.x, pos.y, size.width, size.height]));
+    w.last.get()
 }
 
 fn clipboard_text() -> Option<String> {

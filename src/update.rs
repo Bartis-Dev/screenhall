@@ -8,7 +8,9 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{BG, Ev, Shared, Target, fill};
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -16,7 +18,7 @@ use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Theme, Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-const DIALOG_HTML: &str = include_str!("update.html");
+pub(crate) const DIALOG_HTML: &str = include_str!("update.html");
 const LOGO: &str = include_str!("../assets/logo.svg");
 const DIALOG: LogicalSize<f64> = LogicalSize::new(420.0, 196.0);
 
@@ -28,12 +30,16 @@ const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DAY: u64 = 24 * 60 * 60;
 
-fn curl(args: &[&str]) -> Result<String, String> {
+fn curl_exe() -> Command {
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let out = Command::new(format!(r"{windir}\System32\curl.exe"))
-        .args(["-sS", "--connect-timeout", "10"])
+    let mut curl = Command::new(format!(r"{windir}\System32\curl.exe"));
+    curl.args(["-sS", "--connect-timeout", "10"]).creation_flags(CREATE_NO_WINDOW);
+    curl
+}
+
+fn curl(args: &[&str]) -> Result<String, String> {
+    let out = curl_exe()
         .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Cannot run curl.exe: {e}"))?;
     if !out.status.success() {
@@ -80,6 +86,8 @@ pub struct Dialog {
     pub window: Window,
     view: WebView,
     pub version: String,
+    /// Set when the user cancels the download.
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl Dialog {
@@ -97,7 +105,7 @@ impl Dialog {
             .build(target)
             .expect("create update window");
         let info = serde_json::json!({ "version": version, "current": CURRENT });
-        let html = DIALOG_HTML.replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &info.to_string());
+        let html = crate::themed(DIALOG_HTML).replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &info.to_string());
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
@@ -118,7 +126,11 @@ impl Dialog {
         window.set_visible(true);
         window.set_focus();
         let _ = view.focus();
-        Dialog { window, view, version: version.into() }
+        Dialog { window, view, version: version.into(), cancel: Arc::default() }
+    }
+
+    pub fn progress(&self, percent: u8) {
+        let _ = self.view.evaluate_script(&format!("progress({percent})"));
     }
 
     pub fn failed(&self, message: &str) {
@@ -137,16 +149,59 @@ pub struct Staged {
     setup: bool,
 }
 
-pub fn download(version: &str) -> Result<Staged, String> {
+/// The last content-length of a HEAD request that follows redirects.
+fn length(head: &str) -> Option<u64> {
+    head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).last()?.1.trim().parse().ok()
+}
+
+/// Downloads the release file. `progress` gets the percent done whenever it changes; a set
+/// `cancel` stops the download.
+pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Result<Staged, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find {APP}.exe: {e}"))?;
     let setup = installed(&exe);
     let asset = format!("{APP}-{}-{version}.exe", if setup { "setup" } else { "portable" });
     let file = if setup { std::env::temp_dir().join(&asset) } else { exe.with_extension("exe.new") };
     let url = format!("{REPO}/releases/download/v{version}/{asset}");
+    // Without a size the bar just moves.
+    let total = curl(&["-IL", "-m", "30", &url]).ok().as_deref().and_then(length).filter(|&n| n > 0);
     // A stalled download gives up instead of hanging forever.
-    curl(&["-fL", "--retry", "2", "--speed-limit", "1024", "--speed-time", "30", "-o", &file.to_string_lossy(), &url]).inspect_err(|_| {
+    let mut child = curl_exe()
+        .args(["-fL", "--retry", "2", "--speed-limit", "1024", "--speed-time", "30", "-o"])
+        .arg(&file)
+        .arg(&url)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Cannot run curl.exe: {e}"))?;
+    let mut shown = None;
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&file);
+            return Err("Cancelled".into());
+        }
+        if let Some(status) = child.try_wait().map_err(|e| format!("Download failed: {e}"))? {
+            break status;
+        }
+        if let Some(total) = total {
+            let got = std::fs::metadata(&file).map_or(0, |m| m.len());
+            let percent = (got * 100 / total).min(99) as u8;
+            if shown != Some(percent) {
+                shown = Some(percent);
+                progress(percent);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+        }
         let _ = std::fs::remove_file(&file);
-    })?;
+        return Err(format!("Download failed: {}", err.trim()));
+    }
+    progress(100);
     Ok(Staged { exe, file, setup })
 }
 
@@ -193,6 +248,13 @@ mod tests {
         let head = "HTTP/1.1 302 Found\r\nLocation: https://github.com/Bartis-Dev/screenhall/releases/tag/v0.10.2\r\n\r\n";
         assert_eq!(tag_from_headers(head).as_deref(), Some("0.10.2"));
         assert_eq!(tag_from_headers("HTTP/1.1 404 Not Found\r\n"), None);
+    }
+
+    #[test]
+    fn reads_the_size_after_redirects() {
+        let head = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: x\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 4873216\r\n\r\n";
+        assert_eq!(length(head), Some(4873216));
+        assert_eq!(length("HTTP/1.1 200 OK\r\n"), None);
     }
 
     #[test]

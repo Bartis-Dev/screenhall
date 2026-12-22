@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-const MINI_HTML: &str = include_str!("mini.html");
+pub(crate) const MINI_HTML: &str = include_str!("mini.html");
 const MINI: LogicalSize<f64> = LogicalSize::new(360.0, 120.0);
 const PIP_WIDTH: f64 = 480.0;
 const MARGIN: f64 = 24.0;
@@ -165,7 +165,7 @@ impl Mini {
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
-            .with_html(MINI_HTML.replace("<!--ICON-->", icon))
+            .with_html(crate::themed(MINI_HTML).replace("<!--ICON-->", icon))
             .with_background_color(BG)
             .with_focused(false)
             .with_bounds(fill(&window))

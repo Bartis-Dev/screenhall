@@ -1,0 +1,32 @@
+/* Design tokens of every Screenhall page. The app puts this file where a page has its THEME marker. */
+:root {
+  --bg: #09090b;
+  --surface: #18181b;
+  --surface-2: #27272a;
+  --hover: #3f3f46;
+  --border: #2e2e33;
+  --line: rgba(255, 255, 255, 0.16);
+  --text: #f4f4f5;
+  --text-dim: #a1a1aa;
+  --text-faint: #71717a;
+  /* The violet of the logo, the one accent. */
+  --accent: #7c8cff;
+  --accent-hover: #96a3ff;
+  --accent-active: #6877f0;
+  --on-accent: #0c0d1f;
+  --error: #f87171;
+  --error-text: #fca5a5;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --ease: 140ms ease;
+}
+@media (prefers-reduced-motion: reduce) { :root { --ease: 0ms linear; } }
+
+/* Tooltips: [data-tip] on any element; tip.js places them inside the page. */
+#tip {
+  position: fixed; z-index: 100; max-width: min(280px, calc(100vw - 8px)); padding: 5px 9px; border-radius: 6px;
+  background: var(--surface-2); color: var(--text); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(0, 0, 0, 0.45);
+  font: 12px/1.4 var(--font); white-space: pre-line; pointer-events: none; opacity: 0; transition: opacity var(--ease);
+}
+#tip.show { opacity: 1; }

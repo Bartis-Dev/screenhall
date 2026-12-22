@@ -1,0 +1,6 @@
+[
+  {"id": "U1-update", "tier": "standard", "files": ["src/update.rs", "src/update.html", "installer.iss", ".github/workflows/release.yml", "src/instance.rs", "src/shortcut.rs", "build.rs"], "focus": "self-update download and launch, installer /UPDATE flow, single instance, shortcuts"},
+  {"id": "U2-core", "tier": "standard", "files": ["src/main.rs", "src/model.rs", "src/icons.rs"], "focus": "IPC from service pages, navigation and popup rules, small windows, settings/session files, dock geometry"},
+  {"id": "U3-youtube", "tier": "standard", "files": ["src/youtube.rs", "src/yt_model.rs", "src/yt_bar.html", "src/yt_page.js"], "focus": "tab model, tab windows, suspend timing, oEmbed curl, bar IPC, session restore"},
+  {"id": "U4-ui", "tier": "standard", "files": ["src/dock.html", "src/settings.html", "src/mini.html", "src/media.js", "src/page.js", "src/float.rs"], "focus": "page scripts in service pages, dock and settings UI logic, mini player, small window placement"}
+]
