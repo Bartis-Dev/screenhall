@@ -64,7 +64,7 @@
       q = pickQuality(levels, c.quality);
       if (q) p.setPlaybackQualityRange(q, q);
     }
-    if (typeof c.volume === "number") {
+    if (c.set_volume && typeof c.volume === "number") {
       p.setVolume(c.volume);
       if (c.volume > 0 && p.isMuted()) p.unMute();
     }

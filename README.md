@@ -59,7 +59,7 @@ apps or stay inside Screenhall's window, separately for video services and for m
 YouTube gets the tab list of a browser on the left: drag its edge to make it wider or narrower,
 collapse it to thumbnails, drag tabs out into windows of their own or onto another window's
 list. Closed windows can be reopened, every tab comes back at the next start, and the settings
-hold a default volume, quality and theater mode.
+hold a default volume (can be switched off), quality and theater mode.
 
 | Action | How |
 |---|---|

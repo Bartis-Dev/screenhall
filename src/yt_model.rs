@@ -91,8 +91,10 @@ pub const SIDEBAR_COLLAPSED: f64 = 48.0;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// 0..=100, applied to every newly started video.
+    /// 0..=100, applied to every newly started video if `set_volume` is on.
     pub volume: u8,
+    /// Off: YouTube keeps the volume it had.
+    pub set_volume: bool,
     /// One of the ids in QUALITIES: the best available quality up to this one is chosen.
     pub quality: String,
     pub theater: bool,
@@ -108,7 +110,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 100, quality: "auto".into(), theater: false, width: 240.0, collapsed: false, paused: false, right: false }
+        Settings { volume: 100, set_volume: true, quality: "auto".into(), theater: false, width: 240.0, collapsed: false, paused: false, right: false }
     }
 }
 
@@ -429,14 +431,15 @@ mod tests {
 
     #[test]
     fn settings_are_sanitized() {
-        let s = Settings { volume: 250, quality: "hd9999".into(), theater: true, width: 9000.0, collapsed: true, paused: true, right: true }.sanitized();
-        assert_eq!((s.volume, s.quality.as_str(), s.theater), (100, "auto", true));
+        let s = Settings { volume: 250, set_volume: false, quality: "hd9999".into(), theater: true, width: 9000.0, collapsed: true, paused: true, right: true }.sanitized();
+        assert_eq!((s.volume, s.set_volume, s.quality.as_str(), s.theater), (100, false, "auto", true));
         assert_eq!(s.sidebar(), SIDEBAR_COLLAPSED);
         let open = Settings { collapsed: false, ..s };
         assert_eq!(open.sidebar(), SIDEBAR_MAX);
         assert_eq!(Settings { width: f64::NAN, ..open.clone() }.sanitized().width, 240.0);
         assert_eq!(Settings { width: 10.0, ..open }.sanitized().width, SIDEBAR_MIN);
         let partial: Settings = serde_json::from_str(r#"{"quality":"hd1440"}"#).unwrap();
-        assert_eq!((partial.volume, partial.quality.as_str()), (100, "hd1440"));
+        // A settings file from before the switch keeps setting the volume.
+        assert_eq!((partial.volume, partial.set_volume, partial.quality.as_str()), (100, true, "hd1440"));
     }
 }

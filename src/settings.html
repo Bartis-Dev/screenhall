@@ -210,7 +210,8 @@
     const y = state.settings.youtube;
     return [
       section("Every new video", card(
-        row("Volume", "Set when a video starts", range("volume", "Default volume", { min: 0, max: 100, step: 1, value: y.volume, unit: " %" }, set(y, "volume"))),
+        row("Set volume when a video starts", "Off: videos keep the volume you last used on YouTube", toggle("set-volume", "Set volume when a video starts", y.set_volume, set(y, "set_volume"))),
+        y.set_volume ? row("Volume", null, range("volume", "Default volume", { min: 0, max: 100, step: 1, value: y.volume, unit: " %" }, set(y, "volume"))) : null,
         row("Theater mode", "Wide player, for pages opened from now on", toggle("theater", "Theater mode", y.theater, set(y, "theater"))),
         row("Start tabs paused", "Restored tabs and tabs opened in the background wait for you to press play", toggle("paused", "Start tabs paused", y.paused, set(y, "paused"))),
         h("div.stack", {}, label("Quality", "Best available up to this; lower if the video does not offer it"), pills("quality", "Default quality", state.qualities, y.quality, set(y, "quality"))))),
