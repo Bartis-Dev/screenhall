@@ -22,16 +22,17 @@
   [data-edge="bottom"] body { align-items: flex-end; padding: 0 0 12px; }
   [data-edge="left"] body { justify-content: flex-start; align-items: center; padding: 0 0 0 12px; }
   [data-edge="right"] body { justify-content: flex-end; align-items: center; padding: 0 12px 0 0; }
-  /* No fixed size: the frame grows with the magnified tiles, so they never stick out of it. */
+  /* The script gives the frame two sizes: at rest, and with the mouse on it, where the magnified
+     tiles always fit. In between nothing changes it; what the tiles leave free goes into the gaps. */
   nav {
-    display: flex; align-items: center; gap: var(--gap); padding: 14px;
+    display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--gap); padding: 14px;
     background: var(--surface); border: 1px solid var(--line); border-radius: 24px; cursor: grab;
     transform: var(--away); opacity: 0;
-    transition: transform 0.26s var(--ease), opacity 0.18s;
+    transition: transform 0.26s var(--ease), opacity 0.18s, width 0.12s ease-out, height 0.12s ease-out;
   }
   [data-edge="left"] nav, [data-edge="right"] nav { flex-direction: column; }
   .open nav { transform: none; opacity: 1; }
-  .moving nav { cursor: grabbing; }
+  .moving nav { cursor: grabbing; transition-property: transform, opacity; }
   /* The dark rim keeps the handle visible on bright pages. Its size has to fit HANDLE in main.rs. */
   .handle {
     position: fixed; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px;
@@ -56,14 +57,14 @@
   button:focus-visible { outline: none; }
   button:focus-visible .icon { box-shadow: 0 0 0 3px var(--accent); }
   .name {
-    position: absolute; left: 50%; top: calc(100% + 14px); transform: translateX(-50%); padding: 5px 10px;
+    position: absolute; left: 50%; top: calc(100% + 18px); transform: translateX(-50%); padding: 5px 10px;
     white-space: nowrap; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
     opacity: 0; transition: opacity 0.1s; pointer-events: none;
   }
-  [data-edge="bottom"] .name { top: auto; bottom: calc(100% + 14px); }
+  [data-edge="bottom"] .name { top: auto; bottom: calc(100% + 18px); }
   [data-edge="left"] .name, [data-edge="right"] .name { top: 50%; transform: translateY(-50%); }
-  [data-edge="left"] .name { left: calc(100% + 14px); }
-  [data-edge="right"] .name { left: auto; right: calc(100% + 14px); }
+  [data-edge="left"] .name { left: calc(100% + 18px); }
+  [data-edge="right"] .name { left: auto; right: calc(100% + 18px); }
   button:hover .name, button:focus-visible .name { opacity: 1; }
   .moving .name, button.dragged .name { opacity: 0; }
   button::after {
@@ -88,8 +89,8 @@
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const send = (m) => window.ipc.postMessage(m);
   // LINE: the separator with its gap. EDGES: padding, border and room for the magnified tiles.
-  const GAP = 12, LINE = 13, EDGES = 30 + 70, GROW = 0.45, REACH = 130, DRAG = 6;
-  let tiles = [], size = 52, active = null, drag = null, dragged = false, pending = null;
+  const GAP = 12, LINE = 13, FRAME = 30, EDGES = FRAME + 70, GROW = 0.45, REACH = 130, DRAG = 6;
+  let tiles = [], size = 52, extra = 0, active = null, drag = null, dragged = false, pending = null;
 
   const vertical = () => root.dataset.edge === "left" || root.dataset.edge === "right";
   const along = (e) => (vertical() ? e.clientY : e.clientX);
@@ -97,27 +98,36 @@
   const span = () => (vertical() ? innerHeight : innerWidth);
   // Distances are measured against the resting layout. Using the live positions would feed the
   // growth back into itself and make the tiles jitter.
+  const length = () => tiles.length * (size + GAP) - GAP + LINE;
   const center = (i) => {
-    const length = tiles.length * (size + GAP) - GAP + LINE;
     const last = i === tiles.length - 1 ? LINE : 0;
-    return (span() - length) / 2 + i * (size + GAP) + size / 2 + last;
+    return (span() - length()) / 2 + i * (size + GAP) + size / 2 + last;
   };
   const setSize = (el, px) => { el.style.width = el.style.height = px + "px"; };
-  const rest = () => tiles.forEach((el) => setSize(el, size));
+  // How much tile i grows with the mouse at `at`.
+  const growth = (i, at) => size * GROW * Math.cos((Math.min(Math.abs(at - center(i)) / REACH, 1) * Math.PI) / 2) ** 2;
+  // The frame around the tiles: at rest, or grown for the mouse anywhere on it.
+  function setFrame(grown) {
+    const l = length() + FRAME + (grown ? extra : 0) + "px", d = size * (grown ? 1 + GROW : 1) + FRAME + "px";
+    nav.style.width = vertical() ? d : l;
+    nav.style.height = vertical() ? l : d;
+  }
+  const rest = () => { tiles.forEach((el) => setSize(el, size)); setFrame(false); };
   // Many services in a small window: smaller tiles.
   function fit() {
     if ((vertical() ? innerWidth : innerHeight) < 60) return; // just the handle shows
     size = Math.max(20, Math.min(52, Math.floor((span() - EDGES - LINE) / tiles.length - GAP)));
     root.style.setProperty("--tile", size + "px");
+    // The most all tiles together can grow, wherever the mouse is.
+    extra = 0;
+    for (let at = center(0); at <= center(tiles.length - 1); at++) extra = Math.max(extra, tiles.reduce((sum, _, i) => sum + growth(i, at), 0));
     rest();
   }
 
   nav.addEventListener("mousemove", (e) => {
     if (still.matches || drag) return;
-    tiles.forEach((el, i) => {
-      const d = Math.min(Math.abs(along(e) - center(i)) / REACH, 1);
-      setSize(el, size * (1 + GROW * Math.cos((d * Math.PI) / 2) ** 2));
-    });
+    setFrame(true);
+    tiles.forEach((el, i) => setSize(el, size + growth(i, along(e))));
   });
   nav.addEventListener("mouseleave", () => { if (!drag) rest(); });
 
