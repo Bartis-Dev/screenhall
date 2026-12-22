@@ -23,6 +23,7 @@ use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWin
 
 pub(crate) const BAR_HTML: &str = include_str!("yt_bar.html");
 const PAGE_JS: &str = include_str!("yt_page.js");
+const TIP_OUT_JS: &str = include_str!("tip_out.js");
 // YouTube pages hold more than one <video> (the hover preview player too), so "playing" looks at
 // all of them and the position comes from the main player (#movie_player).
 const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video')]; \
@@ -72,11 +73,21 @@ enum BarCmd {
     Detach { i: usize, x: f64, y: f64 },
     New,
     Paste,
+    /// Shows a tab's name over the page beside the tab list, or hides it.
+    Tip { tip: Option<Tip> },
     Settings,
     Back,
     Forward,
     Reload,
     Key { key: String },
+}
+
+/// See tip_out.js.
+#[derive(Deserialize)]
+struct Tip {
+    text: String,
+    y: f64,
+    dpr: f64,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +139,8 @@ pub struct Yt {
     /// miss builds the page anew (the first one only hides and shows it again).
     checks: HashMap<u64, (u64, bool)>,
     next_check: u64,
+    /// The tab whose page shows a tooltip of the tab list.
+    tipped: Option<u64>,
 }
 
 /// `sidebar`: width of the tab list on the left (Settings::sidebar).
@@ -184,6 +197,7 @@ impl Yt {
             floating: None,
             checks: HashMap::new(),
             next_check: 0,
+            tipped: None,
         }
     }
 
@@ -209,6 +223,7 @@ impl Yt {
 
     pub fn hide(&mut self) {
         self.visible = false;
+        self.hide_tip();
         let Some(w) = self.wins.get_mut(&self.host) else { return };
         let _ = w.bar.set_visible(false);
         if let Some(id) = w.shown.take().filter(|&id| self.floating != Some(id)) {
@@ -401,6 +416,7 @@ impl Yt {
     }
 
     fn activate(&mut self, wid: WindowId, i: usize) {
+        self.hide_tip();
         let visible = self.visible || wid != self.host;
         let Some(w) = self.wins.get_mut(&wid) else { return };
         if i >= w.tabs.list.len() {
@@ -719,6 +735,25 @@ impl Yt {
         }
     }
 
+    fn show_tip(&mut self, wid: WindowId, tip: Tip) {
+        let w = &self.wins[&wid];
+        // A page in the picture-in-picture window is not beside the list.
+        let page = w.shown.filter(|&id| self.floating != Some(id)).and_then(|id| Some((id, self.live.get(&id)?)));
+        let Some((id, wv)) = page else {
+            let _ = w.bar.evaluate_script("tipInside()");
+            return;
+        };
+        let data = serde_json::json!({ "text": tip.text, "y": tip.y, "dpr": tip.dpr, "right": self.side().1 });
+        let _ = wv.evaluate_script(&format!("({})({data})", TIP_OUT_JS.trim_end()));
+        self.tipped = Some(id);
+    }
+
+    fn hide_tip(&mut self) {
+        if let Some(wv) = self.tipped.take().and_then(|id| self.live.get(&id)) {
+            let _ = wv.evaluate_script(&format!("({})(null)", TIP_OUT_JS.trim_end()));
+        }
+    }
+
     fn bar_cmd(&mut self, target: &Target, wid: WindowId, cmd: BarCmd) {
         match cmd {
             BarCmd::Activate { i } => self.activate(wid, i),
@@ -763,6 +798,12 @@ impl Yt {
                     let _ = self.wins[&wid].bar.evaluate_script("toast('No YouTube link in the clipboard')");
                 }
             },
+            BarCmd::Tip { tip } => {
+                self.hide_tip();
+                if let Some(tip) = tip {
+                    self.show_tip(wid, tip);
+                }
+            }
             BarCmd::Settings => {
                 let _ = self.sh.proxy.send_event(Ev::Dock("settings:youtube".into()));
             }
@@ -795,6 +836,7 @@ impl Yt {
     }
 
     fn set_fullscreen(&mut self, wid: WindowId, on: bool) {
+        self.hide_tip();
         let w = self.wins.get_mut(&wid).unwrap();
         w.fullscreen = on;
         if wid == self.host {

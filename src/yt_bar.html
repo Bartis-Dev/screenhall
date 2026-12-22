@@ -244,6 +244,15 @@
     return el;
   }
 
+  // A tab's name shows beside the list, over the page: there it has room.
+  let tipOut = false;
+  window.tipOutside = (el) => {
+    const tab = !!el?.classList.contains("tab");
+    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio } });
+    else if (tipOut) send({ cmd: "tip", tip: null });
+    return tipOut = tab;
+  };
+
   const outside = (e) => e.clientX < -DETACH_PX || e.clientX > innerWidth + DETACH_PX;
   // A tab's vertical centre in the list.
   const centre = (el) => {

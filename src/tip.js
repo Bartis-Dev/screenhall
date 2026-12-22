@@ -1,10 +1,14 @@
 // Tooltips for elements with data-tip, in the look of the app instead of the system's. They show
 // after a short hover or on keyboard focus and stay inside the page, which for the small windows
-// is the whole window.
+// is the whole window. A page may show some of them elsewhere: its tipOutside(el) then returns true,
+// and is called with null to hide them. tipInside() takes such a tooltip back into the page.
 (() => {
   let tip = null, on = null, timer = 0;
   function show(el) {
     on = el;
+    if (!window.tipOutside?.(el)) inside(el);
+  }
+  function inside(el) {
     tip ??= document.body.appendChild(Object.assign(document.createElement("div"), { id: "tip", role: "tooltip" }));
     tip.textContent = el.dataset.tip;
     const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
@@ -15,8 +19,10 @@
     tip.style.top = Math.max(4, y) + "px";
     tip.classList.add("show");
   }
+  window.tipInside = () => { if (on) inside(on); };
   function hide() {
     clearTimeout(timer);
+    if (on) window.tipOutside?.(null);
     on = null;
     tip?.classList.remove("show");
   }
