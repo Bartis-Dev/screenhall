@@ -85,9 +85,50 @@
     return null;
   }
 
+  // Spotify Connect: the music can come from another device, a phone for example. Then the player in
+  // this page is silent, sends no events and keeps the old song, and only Spotify's own player bar
+  // tells what plays. Its buttons also reach that device.
+  const silent = () => cfg.id === "spotify" && !playing(cur);
+  const inBar = (selector) => document.querySelector('[data-testid="now-playing-bar"]')?.querySelector(selector);
+  const barButton = (name) => (silent() ? inBar(`[data-testid="control-button-${name}"]:not(:disabled)`) : null);
+  const press = (name) => {
+    const button = barButton(name);
+    if (!button) return false;
+    button.click();
+    setTimeout(report, 400);
+    return true;
+  };
+
+  // Its button shows two bars while something plays, else one triangle. The label is translated.
+  const elsewhere = () => (barButton("playpause")?.querySelector("svg path")?.getAttribute("d")?.match(/m/gi) || []).length > 1;
+
+  function barSong() {
+    const text = (selector) => inBar(selector)?.textContent.trim();
+    const title = silent() && text('[data-testid="context-item-link"], [data-testid="context-item-info-title"]');
+    if (!title) return null;
+    const src = inBar('[data-testid="cover-art-image"]')?.src || "";
+    return {
+      title,
+      artist: text('[data-testid="now-playing-widget-v2-byline"], [data-testid="context-item-info-subtitles"]') || "",
+      art: src.startsWith("https://") ? src.replace("ab67616d00004851", "ab67616d00001e02") : "", // 300 instead of 64 pixels
+    };
+  }
+
+  // The bar is only observed while the page's own player is silent; it changes once a second at most.
+  let observed = null;
+  let due = 0;
+  const observer = new MutationObserver(() => { due ||= setTimeout(() => { due = 0; report(); }, 150); });
+  function observe() {
+    const bar = silent() ? document.querySelector('[data-testid="now-playing-bar"]') : null;
+    if (bar === observed) return;
+    observer.disconnect();
+    observed = bar;
+    if (bar) observer.observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["d", "src", "value", "max", "disabled", "aria-checked"] });
+  }
+
   // Position and length in seconds. Live streams have no length (Twitch: 2^30).
   function times(el) {
-    let d = el.duration;
+    let d = silent() && spotifyBar() ? 0 : el.duration;
     if (!(d > 0 && d < 1e8)) d = 0;
     const bar = spotifyBar();
     if (bar && Number(bar.max) > 0) {
@@ -109,19 +150,20 @@
     const el = pick();
     if (!el) return;
     reported = performance.now();
+    observe();
     const md = navigator.mediaSession?.metadata;
+    const song = barSong() || { title: md?.title || document.title, artist: md?.artist || "", art: cover(md?.artwork) };
     const { t, d } = times(el);
     const media = {
       playing: playing(el),
+      elsewhere: elsewhere(),
       real: real(el),
       video: usable(el),
-      title: md?.title || document.title,
-      artist: md?.artist || "",
-      art: cover(md?.artwork),
+      ...song,
       t, d,
       aspect: usable(el) ? el.videoWidth / el.videoHeight : 0,
-      prev: !!handlers.previoustrack,
-      next: !!handlers.nexttrack,
+      prev: !!handlers.previoustrack || !!barButton("skip-back"),
+      next: !!handlers.nexttrack || !!barButton("skip-forward"),
       seek: d > 0 && (!!handlers.seekto || !!spotifyBar() || cfg.id !== "netflix"),
       liked: spotifyLike() ? spotifyLike().getAttribute("aria-checked") === "true" : null,
     };
@@ -159,10 +201,10 @@
   }
 
   const commands = {
-    toggle: () => setPlaying(!playing(cur)),
+    toggle: () => press("playpause") || setPlaying(!playing(cur)),
     pause: () => setPlaying(false),
-    prev: () => handlers.previoustrack?.({ action: "previoustrack" }),
-    next: () => handlers.nexttrack?.({ action: "nexttrack" }),
+    prev: () => press("skip-back") || handlers.previoustrack?.({ action: "previoustrack" }),
+    next: () => press("skip-forward") || handlers.nexttrack?.({ action: "nexttrack" }),
     seek,
     // Only adds: on a liked song Spotify's button opens a menu, which nobody would see here.
     like: () => {

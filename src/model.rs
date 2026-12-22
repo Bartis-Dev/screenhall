@@ -347,6 +347,9 @@ impl Settings {
 #[serde(default)]
 pub struct Media {
     pub playing: bool,
+    /// Plays on another device (Spotify Connect). Only the mini player shows it; here it counts as
+    /// silent, so the page may sleep and other services need not give way.
+    pub elsewhere: bool,
     /// Not just a trailer or preview.
     pub real: bool,
     /// There is a picture to show in the small window.

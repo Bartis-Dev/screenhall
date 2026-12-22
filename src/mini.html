@@ -127,8 +127,9 @@
         $("art").replaceChildren(img);
       } else icon();
     }
-    $("toggle").querySelector("path").setAttribute("d", m.playing ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5.5v13l11-6.5z");
-    $("toggle").dataset.tip = m.playing ? "Pause" : "Play";
+    const on = m.playing || m.elsewhere;
+    $("toggle").querySelector("path").setAttribute("d", on ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5.5v13l11-6.5z");
+    $("toggle").dataset.tip = on ? "Pause" : "Play";
     $("toggle").setAttribute("aria-label", $("toggle").dataset.tip);
     $("like").hidden = m.liked == null;
     $("like").classList.toggle("on", !!m.liked);
