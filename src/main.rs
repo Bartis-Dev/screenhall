@@ -143,6 +143,8 @@ enum Ev {
 struct PageMsg {
     key: Option<String>,
     nav: Option<String>,
+    /// The page drew the frame the YouTube watchdog asked for.
+    frame: Option<u64>,
     media: Option<Media>,
     pip: Option<String>,
 }
@@ -273,20 +275,36 @@ fn set_zoom(wv: &WebView, percent: u16) {
     let _ = wv.zoom(percent as f64 / 100.0);
 }
 
-/// Freezes a hidden page. Windows trims its memory some seconds later.
-fn suspend(wv: &WebView) {
+/// Freezes a hidden page. Windows trims its memory some seconds later. `what` names it in the log.
+fn suspend(wv: &WebView, dir: &Path, what: String) {
     let Ok(core) = wv.webview().cast::<ICoreWebView2_3>() else { return };
-    let (controller, c) = (wv.controller(), core.clone());
+    let (controller, c, dir) = (wv.controller(), core.clone(), dir.to_path_buf());
     // The request runs a while. A page shown again meanwhile must not stay asleep: it would ignore
     // clicks and reloads until it is hidden and shown once more.
-    let handler = TrySuspendCompletedHandler::create(Box::new(move |_, _| {
+    let handler = TrySuspendCompletedHandler::create(Box::new(move |err, ok| {
         let mut visible = BOOL::default();
-        if unsafe { controller.IsVisible(&mut visible) }.is_ok() && visible.as_bool() {
+        let shown = unsafe { controller.IsVisible(&mut visible) }.is_ok() && visible.as_bool();
+        note(&dir, &format!("{what}: suspended {:?}{}", err.and(Ok(ok)), if shown { ", shown meanwhile: resumed" } else { "" }));
+        if shown {
             unsafe { c.Resume()? };
         }
         Ok(())
     }));
     let _ = unsafe { core.TrySuspend(&handler) };
+}
+
+/// One line in events.log in the data folder, kept for finding out why a page hung. The file is
+/// started anew once it grows past 256 KB; the previous one stays as events.old.log.
+pub fn note(dir: &Path, line: &str) {
+    use std::io::Write;
+    let file = dir.join("events.log");
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&file, dir.join("events.old.log"));
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(f, "{secs} {} {line}", env!("CARGO_PKG_VERSION"));
+    }
 }
 
 /// Whether the page can go back and forward.
@@ -1171,7 +1189,7 @@ impl App {
             }
             "open" => self.open_src(target, mini.src),
             "close" => self.close_mini(),
-            cmd @ ("toggle" | "prev" | "next" | "seek") => self.command(mini.src, cmd, msg.value),
+            cmd @ ("toggle" | "prev" | "next" | "seek" | "like") => self.command(mini.src, cmd, msg.value),
             _ => {}
         }
     }
@@ -1220,7 +1238,7 @@ impl App {
                     self.pip_cmd(target, src, &cmd);
                 }
                 match src {
-                    Src::Tab(id) => self.yt.page(target, id, key, msg.nav),
+                    Src::Tab(id) => self.yt.page(target, id, key, msg.nav, msg.frame),
                     Src::Service(_) => {
                         let place = key.and_then(|k| k.parse::<usize>().ok()?.checked_sub(1));
                         let service = place.and_then(|n| self.sh.settings.borrow().dock().get(n).copied());
@@ -1301,7 +1319,7 @@ impl App {
                 let playing = playing || self.media.get(&Src::Service(i)).is_some_and(|m| m.playing);
                 if !playing && !self.shows(Src::Service(i)) && self.awake.remove(&i) {
                     if let Some(wv) = &self.views[i] {
-                        suspend(wv);
+                        suspend(wv, &self.sh.dir, SERVICES[i].id.into());
                     }
                 }
             }

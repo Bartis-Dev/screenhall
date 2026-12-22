@@ -13,8 +13,11 @@ use tao::{
     platform::windows::{IconExtWindows, WindowExtWindows},
     window::{Fullscreen, Theme, Window, WindowBuilder, WindowId},
 };
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
-use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2_8,
+};
+use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler, ProcessFailedEventHandler};
 use windows::core::{BOOL, Interface};
 use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -28,7 +31,11 @@ const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video
 /// Windows closed within this many seconds of each other count as one "close all windows".
 const BURST_GAP: f64 = 2.0;
 /// How long a hidden, paused tab stays awake before it is suspended.
-const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// SCREENHALL_SLEEP_SECS shortens it for tests.
+fn sleep_after() -> std::time::Duration {
+    let secs = std::env::var("SCREENHALL_SLEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(5 * 60);
+    std::time::Duration::from_secs(secs)
+}
 
 #[derive(Debug)]
 pub enum YtEv {
@@ -42,7 +49,14 @@ pub enum YtEv {
     Audio(u64),
     /// A tab dropped on another window's tab bar, at the index that bar computed.
     Drop { tab: u64, to: WindowId, at: String },
+    /// Time is up for the watchdog's check with this number.
+    Checked(u64, u64),
+    /// WebView2 reports the tab's page process as crashed or hanging.
+    Failed(u64, COREWEBVIEW2_PROCESS_FAILED_KIND),
 }
+
+/// How long a shown tab gets to draw a frame before the watchdog acts.
+const DRAW_WITHIN: std::time::Duration = std::time::Duration::from_millis(2500);
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -104,12 +118,16 @@ pub struct Yt {
     closed: Vec<Closed>,
     live: HashMap<u64, WebView>,
     /// Hidden tabs that are not suspended yet, and since when they are hidden. A paused one sleeps
-    /// after SLEEP_AFTER, so that switching back within that time is instant.
+    /// after sleep_after(), so that switching back within that time is instant.
     awake: HashMap<u64, Instant>,
     /// The tab a small window shows or controls; it must not be suspended.
     pub held: Option<u64>,
     /// The tab whose WebView is in the picture-in-picture window.
     pub floating: Option<u64>,
+    /// Watchdog: shown tabs asked to draw a frame, with the check's number and whether the next
+    /// miss builds the page anew (the first one only hides and shows it again).
+    checks: HashMap<u64, (u64, bool)>,
+    next_check: u64,
 }
 
 /// `sidebar`: width of the tab list on the left (Settings::sidebar).
@@ -164,6 +182,8 @@ impl Yt {
             awake: HashMap::new(),
             held: None,
             floating: None,
+            checks: HashMap::new(),
+            next_check: 0,
         }
     }
 
@@ -365,6 +385,17 @@ impl Yt {
                 let _ = core.add_IsMutedChanged(&muted, &mut token);
             }
         }
+        let p7 = self.sh.proxy.clone();
+        let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            if let Some(args) = args {
+                unsafe { args.ProcessFailedKind(&mut kind)? };
+            }
+            let _ = p7.send_event(Ev::Yt(YtEv::Failed(id, kind)));
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = unsafe { wv.webview().add_ProcessFailed(&failed, &mut token) };
         drop(settings);
         self.live.insert(id, wv);
     }
@@ -386,7 +417,8 @@ impl Yt {
         if let Some(old) = old.filter(|&o| o != id && w.tabs.index_of(o).is_some()) {
             self.leave(old);
         }
-        if !self.live.contains_key(&id) {
+        let fresh = !self.live.contains_key(&id);
+        if fresh {
             self.build_tab(wid, id);
         }
         self.awake.remove(&id);
@@ -399,6 +431,72 @@ impl Yt {
         let _ = wv.set_visible(true);
         crate::wake(wv);
         let _ = wv.focus();
+        self.render_bar(wid);
+        if !fresh {
+            self.check(id, false);
+        }
+    }
+
+    /// Watchdog for "the picture stands still and clicks do nothing": a shown tab must draw a
+    /// frame within DRAW_WITHIN. A first miss hides and shows it again, a second builds its page
+    /// anew at the same address. `rebuild`: act on the first miss already.
+    fn check(&mut self, id: u64, rebuild: bool) {
+        let Some(wv) = self.live.get(&id) else { return };
+        self.next_check += 1;
+        let n = self.next_check;
+        self.checks.insert(id, (n, rebuild));
+        // A hanging page never runs this, a frozen one never draws.
+        let _ = wv.evaluate_script(&format!("requestAnimationFrame(() => window.ipc.postMessage('{{\"frame\":{n}}}'))"));
+        let p = self.sh.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(DRAW_WITHIN);
+            let _ = p.send_event(Ev::Yt(YtEv::Checked(id, n)));
+        });
+    }
+
+    /// Whether the tab is on screen in a window that can draw right now.
+    fn drawable(&self, id: u64) -> bool {
+        let Some((wid, _)) = self.find(id) else { return false };
+        let w = &self.wins[&wid];
+        w.shown == Some(id) && (wid != self.host || self.visible) && w.window.is_visible() && !w.window.is_minimized() && self.floating != Some(id)
+    }
+
+    fn checked(&mut self, id: u64, n: u64) {
+        let Some(&(pending, rebuild)) = self.checks.get(&id) else { return };
+        if pending != n {
+            return;
+        }
+        self.checks.remove(&id);
+        // Hidden or minimized meanwhile: a page there does not draw, and that is fine.
+        if !self.drawable(id) {
+            return;
+        }
+        let url = self.find(id).map(|(wid, i)| self.wins[&wid].tabs.list[i].url.clone()).unwrap_or_default();
+        if rebuild {
+            crate::note(&self.sh.dir, &format!("tab {id}: still no frame, building it anew ({url})"));
+            self.rebuild(id);
+        } else if let Some(wv) = self.live.get(&id) {
+            crate::note(&self.sh.dir, &format!("tab {id}: no frame after showing it, hiding and showing it again ({url})"));
+            let _ = wv.set_visible(false);
+            let _ = wv.set_visible(true);
+            crate::wake(wv);
+            let _ = wv.focus();
+            self.check(id, true);
+        }
+    }
+
+    /// Throws the tab's page away and builds it again at its address, shown where it was.
+    fn rebuild(&mut self, id: u64) {
+        let Some((wid, _)) = self.find(id) else { return };
+        self.live.remove(&id);
+        self.build_tab(wid, id);
+        if self.wins[&wid].shown == Some(id) {
+            let w = &self.wins[&wid];
+            let wv = &self.live[&id];
+            let _ = wv.set_bounds(content_rect(w, self.side()));
+            let _ = wv.set_visible(true);
+            let _ = wv.focus();
+        }
         self.render_bar(wid);
     }
 
@@ -671,10 +769,12 @@ impl Yt {
             BarCmd::Back => self.script(wid, "history.back()"),
             BarCmd::Forward => self.script(wid, "history.forward()"),
             // Not a script: a page that hangs would not run it.
+            // A page that still does not draw afterwards is built anew.
             BarCmd::Reload => {
-                if let Some(wv) = self.wins[&wid].shown.and_then(|id| self.live.get(&id)) {
-                    crate::wake(wv);
-                    let _ = wv.reload();
+                if let Some(id) = self.wins[&wid].shown.filter(|id| self.live.contains_key(id)) {
+                    crate::wake(&self.live[&id]);
+                    let _ = self.live[&id].reload();
+                    self.check(id, true);
                 }
             }
             BarCmd::Key { key } => self.key(target, wid, &key),
@@ -769,7 +869,10 @@ impl Yt {
     }
 
     /// What yt_page.js reports: a shortcut or a navigation.
-    pub fn page(&mut self, target: &Target, id: u64, key: Option<String>, nav: Option<String>) {
+    pub fn page(&mut self, target: &Target, id: u64, key: Option<String>, nav: Option<String>, frame: Option<u64>) {
+        if frame.is_some() && self.checks.get(&id).map(|c| c.0) == frame {
+            self.checks.remove(&id);
+        }
         let Some((wid, i)) = self.find(id) else { return };
         if let Some(url) = nav.filter(|u| model::allowed(u)) {
             self.wins.get_mut(&wid).unwrap().tabs.list[i].url = url;
@@ -823,16 +926,29 @@ impl Yt {
                 if model::allowed(&s.href) {
                     tab.url = s.href;
                 }
-                if self.awake.get(&id).is_some_and(|t| t.elapsed() >= SLEEP_AFTER) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
+                if self.awake.get(&id).is_some_and(|t| t.elapsed() >= sleep_after()) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
                     self.awake.remove(&id);
                     if let Some(wv) = self.live.get(&id) {
-                        crate::suspend(wv);
+                        crate::suspend(wv, &self.sh.dir, format!("tab {id}"));
                     }
                 }
             }
             YtEv::Audio(id) => {
                 if let Some((wid, _)) = self.find(id) {
                     self.render_bar(wid);
+                }
+            }
+            YtEv::Checked(id, n) => self.checked(id, n),
+            YtEv::Failed(id, kind) => {
+                crate::note(&self.sh.dir, &format!("tab {id}: page process failed, kind {}", kind.0));
+                // What Microsoft advises: a crashed page reloads, a hanging one that the user looks
+                // at is built anew (WebView2 repeats the report every few seconds while it hangs).
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    if let Some(wv) = self.live.get(&id) {
+                        let _ = wv.reload();
+                    }
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE && self.drawable(id) {
+                    self.rebuild(id);
                 }
             }
             YtEv::Drop { tab, to, at } => {

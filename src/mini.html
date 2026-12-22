@@ -30,6 +30,11 @@
   #toggle:active { background: var(--accent-active); }
   #close { width: 24px; height: 24px; margin: -5px -5px 0 0; color: var(--text-dim); }
   #close:hover { color: var(--text); }
+  #like { width: 24px; height: 24px; margin-top: -5px; color: var(--text-dim); }
+  #like:hover { color: var(--text); }
+  #like.on { color: var(--accent); }
+  #like svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .b[hidden] { display: none; }
   #close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .time { display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -76,6 +81,7 @@
 <main>
   <header>
     <div class="text"><div id="title"></div><div id="artist"></div></div>
+    <button id="like" class="b" hidden><svg viewBox="0 0 24 24"><path/></svg></button>
     <button id="close" class="b" data-tip="Hide (keeps playing)" aria-label="Hide, keeps playing"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
   <div class="controls">
@@ -124,6 +130,11 @@
     $("toggle").querySelector("path").setAttribute("d", m.playing ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5.5v13l11-6.5z");
     $("toggle").dataset.tip = m.playing ? "Pause" : "Play";
     $("toggle").setAttribute("aria-label", $("toggle").dataset.tip);
+    $("like").hidden = m.liked == null;
+    $("like").classList.toggle("on", !!m.liked);
+    $("like").querySelector("path").setAttribute("d", m.liked ? "M5 12.5l4.5 4.5L19 7" : "M12 5v14M5 12h14");
+    $("like").dataset.tip = m.liked ? `In your Liked Songs. Open ${name} to change` : "Add to Liked Songs";
+    $("like").setAttribute("aria-label", $("like").dataset.tip);
     $("prev").disabled = !m.prev;
     $("next").disabled = !m.next;
     $("seek").disabled = !m.seek;
@@ -136,6 +147,7 @@
 
   for (const id of ["prev", "toggle", "next", "close"]) $(id).onclick = () => send(id);
   $("art").onclick = () => send("open");
+  $("like").onclick = () => send(media.liked ? "open" : "like");
   $("seek").oninput = (e) => { seeking = true; position((e.target.value / 1000) * media.d); };
   $("seek").onchange = (e) => { seeking = false; hold = performance.now() + 1200; send("seek", (e.target.value / 1000) * media.d); };
   // Anywhere else the window can be dragged.

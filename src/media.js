@@ -74,6 +74,17 @@
 
   const spotifyBar = () => cfg.id === "spotify" && document.querySelector('[data-testid="playback-progressbar"] input[type="range"]');
 
+  // Spotify's own like button in its player bar: "add-button" with aria-checked (the queue button
+  // shares the test id but has no aria-checked). Found from the progress bar upwards, never inside
+  // the page's main area, whose track lists have like buttons of their own.
+  function spotifyLike() {
+    for (let el = spotifyBar(); el && !el.querySelector("main"); el = el.parentElement) {
+      const button = el.querySelector('[data-testid="add-button"][aria-checked]');
+      if (button) return button;
+    }
+    return null;
+  }
+
   // Position and length in seconds. Live streams have no length (Twitch: 2^30).
   function times(el) {
     let d = el.duration;
@@ -112,6 +123,7 @@
       prev: !!handlers.previoustrack,
       next: !!handlers.nexttrack,
       seek: d > 0 && (!!handlers.seekto || !!spotifyBar() || cfg.id !== "netflix"),
+      liked: spotifyLike() ? spotifyLike().getAttribute("aria-checked") === "true" : null,
     };
     const json = JSON.stringify(media);
     if (json !== last) send({ media });
@@ -152,6 +164,12 @@
     prev: () => handlers.previoustrack?.({ action: "previoustrack" }),
     next: () => handlers.nexttrack?.({ action: "nexttrack" }),
     seek,
+    // Only adds: on a liked song Spotify's button opens a menu, which nobody would see here.
+    like: () => {
+      const button = spotifyLike();
+      if (button?.getAttribute("aria-checked") === "false") button.click();
+      setTimeout(report, 400);
+    },
     pip: (on) => (on ? enter() : leave()),
   };
   window.__screenhall = (name, value) => commands[name]?.(value);

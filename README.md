@@ -48,7 +48,7 @@ Sign in once per service inside Screenhall; the sign-ins are kept.
 | Settings | the gear at the end of the dock |
 | Fullscreen | the corners button at the end of the dock, F11, or the player's own button |
 | Picture in picture | switch to another service while a film plays; hover it for the buttons |
-| Mini player | the cover opens the service again, the cross hides the player and keeps playing |
+| Mini player | the cover opens the service again, the cross hides the player and keeps playing; for Spotify, `+` adds the song to your Liked Songs |
 
 What happens when you leave a service that plays is set per service: picture in picture, mini
 player, keep playing, or pause. Picture in picture and the mini player can float on top of all
@@ -85,8 +85,12 @@ service you look at: `Netflix - Screenhall`.
 ## Your data and the network
 
 Everything stays on your machine, in `%LOCALAPPDATA%\Screenhall`: the browser profile with your
-sign-ins, the settings, the open YouTube tabs. Delete that folder to reset
-everything.
+sign-ins, the settings, the open YouTube tabs, and `events.log`, a short local record of pages
+that were put to sleep, hung or were rebuilt (it never leaves your machine). Delete that folder
+to reset everything.
+
+A YouTube tab that stops drawing (the picture stands still and clicks do nothing) is shown
+again after a few seconds, and built anew at the same address if that does not help.
 
 Screenhall itself connects to:
 
@@ -120,7 +124,9 @@ For tests next to a running copy:
 - `SCREENHALL_DATA=<folder>`: a separate instance with its own profile;
 - `SCREENHALL_DEBUG_PORT=<port>`: the pages answer the Chrome DevTools protocol on that port, and
   all sound is muted;
-- `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder.
+- `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder;
+- `SCREENHALL_SLEEP_SECS=<seconds>`: hidden YouTube tabs go to sleep after that time instead of
+  five minutes.
 
 Release: bump `version` in `Cargo.toml`, commit, and push an annotated tag `v<version>` whose
 message holds the release notes. `.github/workflows/release.yml` tests, builds, packs the

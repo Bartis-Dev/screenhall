@@ -362,6 +362,8 @@ pub struct Media {
     pub prev: bool,
     pub next: bool,
     pub seek: bool,
+    /// In the user's Liked Songs; None where the service has no such button (all but Spotify).
+    pub liked: Option<bool>,
 }
 
 impl Media {
