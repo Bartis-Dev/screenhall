@@ -40,7 +40,7 @@ pub struct Mini {
     pub inside: bool,
 }
 
-fn build(target: &Target, main: &Window, inside: bool, title: &str, size: LogicalSize<f64>, resizable: bool) -> Window {
+pub fn build(target: &Target, main: &Window, inside: bool, title: &str, size: LogicalSize<f64>, resizable: bool) -> Window {
     let mut wb = WindowBuilder::new();
     if inside {
         // An owned window stays above its owner and is minimized and hidden with it.
@@ -85,7 +85,7 @@ fn client(main: &Window) -> RECT {
 
 /// Shows the window at its last place, or at the bottom right of the screen Screenhall is on.
 /// Inside Screenhall's window: at the bottom right of that window.
-fn place(w: &Window, main: &Window, size: LogicalSize<f64>, at: Option<(f64, f64)>, inside: bool) {
+pub fn place(w: &Window, main: &Window, size: LogicalSize<f64>, at: Option<(f64, f64)>, inside: bool) {
     let f = main.scale_factor();
     let (width, height) = ((size.width * f) as i32, (size.height * f) as i32);
     let at = at.filter(|_| !inside);

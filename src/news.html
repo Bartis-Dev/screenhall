@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>What's new</title>
+<!--THEME-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html { height: 100%; overflow: hidden; background: var(--surface); }
+  body { padding: 14px 16px; color: var(--text); font: 13px/1.45 var(--font); user-select: none; }
+  header { display: flex; align-items: flex-start; gap: 8px; }
+  h1 { flex: 1; font: 600 13px/1.45 var(--font); }
+  ul { margin: 6px 0 0; padding-left: 16px; color: var(--text-dim); }
+  li + li { margin-top: 3px; }
+  li::marker { color: var(--accent); }
+  button { flex: none; width: 24px; height: 24px; margin: -3px -6px 0 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-dim); display: grid; place-items: center; cursor: pointer; transition: background var(--ease); }
+  button:hover { background: var(--hover); color: var(--text); }
+  button:active { background: var(--surface-2); }
+  button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+</style>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</header>
+<ul id="lines"></ul>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(msg);
+  const info = /*INFO*/ {};
+  $("title").textContent = `New in Screenhall ${info.version}`;
+  $("lines").append(...info.lines.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  // Closes by itself, but not while the mouse is on it.
+  let timer = setTimeout(() => send("close"), 15000);
+  document.documentElement.addEventListener("pointerenter", () => clearTimeout(timer));
+  document.documentElement.addEventListener("pointerleave", () => { clearTimeout(timer); timer = setTimeout(() => send("close"), 4000); });
+  $("close").onclick = () => send("close");
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  send(`height:${Math.ceil(document.body.getBoundingClientRect().height)}`);
+</script>
+</html>

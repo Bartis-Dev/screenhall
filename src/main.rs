@@ -7,6 +7,7 @@ mod float;
 mod icons;
 mod instance;
 mod model;
+mod news;
 mod shortcut;
 mod update;
 mod youtube;
@@ -115,6 +116,8 @@ enum Ev {
     /// Something the settings page shows changed elsewhere.
     SettingsChanged,
     Mini(String),
+    /// From the note after an update: "height:<pixels>" once it is laid out, or "close".
+    News(String),
     Open(usize, String),
     Playing(usize, bool),
     Fullscreen(Src, bool),
@@ -215,6 +218,8 @@ struct App {
     /// At most one of the two windows is open, and it belongs to `now`.
     pip: Option<Pip>,
     mini: Option<Mini>,
+    /// What the last update brought, for some seconds after the first start.
+    news: Option<news::News>,
     /// A browse page kept quiet because something else plays.
     muted: Option<usize>,
     session: Session,
@@ -445,6 +450,7 @@ impl App {
             now: None,
             pip: None,
             mini: None,
+            news: None,
             muted: None,
             session,
             gpu,
@@ -647,6 +653,9 @@ impl App {
         if let Some(m) = &self.mini {
             float::stack(&pip.window, &m.window);
         }
+        if let Some(n) = &self.news {
+            float::stack(&n.window, &pip.window);
+        }
         self.pip = Some(pip);
     }
 
@@ -664,6 +673,9 @@ impl App {
         }
         if let Some(p) = &self.pip {
             float::stack(&mini.window, &p.window);
+        }
+        if let Some(n) = &self.news {
+            float::stack(&n.window, &mini.window);
         }
         self.mini = Some(mini);
     }
@@ -852,7 +864,7 @@ impl App {
     /// The small windows that live inside Screenhall's window.
     fn inner_small(&self) -> impl Iterator<Item = &Window> {
         let pip = self.pip.as_ref().filter(|p| p.inside).map(|p| &p.window);
-        pip.into_iter().chain(self.mini.as_ref().filter(|m| m.inside).map(|m| &m.window))
+        pip.into_iter().chain(self.mini.as_ref().filter(|m| m.inside).map(|m| &m.window)).chain(self.news.as_ref().map(|n| &n.window))
     }
 
     /// Screenhall's window moved: the dock and a small window inside it come along.
@@ -1326,6 +1338,13 @@ impl App {
                     self.mini_cmd(target, msg);
                 }
             }
+            Ev::News(msg) => {
+                if msg == "close" {
+                    self.news = None;
+                } else if let (Some(n), Some(height)) = (&self.news, msg.strip_prefix("height:").and_then(|h| h.parse().ok())) {
+                    n.show(&self.window, height);
+                }
+            }
             Ev::Open(i, url) => {
                 if let Some(wv) = &self.views[i] {
                     let _ = wv.load_url(&url);
@@ -1510,6 +1529,7 @@ fn main() {
         return;
     }
 
+    let news = news::pending(&dir);
     let settings = model::load_json::<Settings>(&dir.join("settings.json")).sanitized();
     let shared = Rc::new(Shared {
         ctx: RefCell::new(WebContext::new(Some(dir.join("webview")))),
@@ -1522,6 +1542,9 @@ fn main() {
     match app.last_page() {
         Page::Settings => app.open_settings(&event_loop, None),
         page => app.go(&event_loop, page),
+    }
+    if !news.is_empty() {
+        app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &news));
     }
     let (dir, p) = (app.sh.dir.clone(), proxy.clone());
     std::thread::spawn(move || run_update(&dir, &p, false));
@@ -1541,6 +1564,8 @@ fn main() {
                     app.quit = true;
                 } else if app.update.as_ref().is_some_and(|d| d.window.id() == window_id) {
                     app.update = None;
+                } else if app.news.as_ref().is_some_and(|n| n.window.id() == window_id) {
+                    app.news = None;
                 } else if app.pip.as_ref().is_some_and(|p| p.window.id() == window_id) {
                     if let Some(src) = app.pip.as_ref().map(|p| p.src) {
                         app.command(src, "pause", ());
@@ -1582,7 +1607,7 @@ mod tests {
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
-        for html in [super::DOCK_HTML, super::SETTINGS_HTML, crate::float::MINI_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
+        for html in [super::DOCK_HTML, super::SETTINGS_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
             assert!(super::themed(html).contains("--accent: #7c8cff"), "a page without the THEME marker");
         }
     }
