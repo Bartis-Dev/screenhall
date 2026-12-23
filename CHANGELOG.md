@@ -1,0 +1,21 @@
+# What's new
+
+Screenhall shows these lines in a small note after an update (`src/news.rs`), so keep them short and
+in the user's words: one line per new function. Small repairs and speed-ups together are just
+"Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
+fail when the version in `Cargo.toml` has no section.
+
+## 0.1.11
+- After an update, a small note like this one shows what is new
+
+## 0.1.10
+- Reload a YouTube tab with a right click, even when it hangs
+- Bug fixes
+
+## 0.1.9
+- Spotify shows and controls what plays on your phone, also in the mini player
+- Long YouTube tab names show in full beside the tab list
+
+## 0.1.8
+- YouTube: "Set volume when a video starts" can be switched off
+- Bug fixes

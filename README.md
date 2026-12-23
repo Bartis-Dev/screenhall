@@ -129,7 +129,10 @@ For tests next to a running copy:
   all sound is muted;
 - `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder.
 
-Release: bump `version` in `Cargo.toml`, commit, and push an annotated tag `v<version>` whose
+What a change brings goes into [CHANGELOG.md](CHANGELOG.md) with the change itself, in one short
+line. Screenhall shows the lines of the new version in a small note after an update.
+
+Release: bump `version` in `Cargo.toml` (the tests fail if `CHANGELOG.md` has no section for it), commit, and push an annotated tag `v<version>` whose
 message holds the release notes. `.github/workflows/release.yml` tests, builds, packs the
 installer from `installer.iss` (Inno Setup) and publishes setup and portable exe with their
 SHA-256.
