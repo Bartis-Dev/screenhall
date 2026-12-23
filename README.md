@@ -65,6 +65,7 @@ hold a default volume (can be switched off), quality and theater mode.
 |---|---|
 | New tab | `+` or Ctrl+T; right click on `+` opens a copied YouTube link |
 | Close tab | middle click on it, or Ctrl+W |
+| Reload tab | right click on it, or F5 for the shown one |
 | Switch tabs | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 |
 | Reopen a closed window | Ctrl+Shift+T |
 
@@ -90,7 +91,9 @@ that were put to sleep, hung or were rebuilt (it never leaves your machine). Del
 to reset everything.
 
 A YouTube tab that stops drawing (the picture stands still and clicks do nothing) is shown
-again after a few seconds, and built anew at the same address if that does not help.
+again after a few seconds, and built anew at the same address if that does not help. YouTube tabs
+are never put to sleep, and a reload always builds the page anew, so it is instant even when
+the page hangs.
 
 Screenhall itself connects to:
 
@@ -124,9 +127,7 @@ For tests next to a running copy:
 - `SCREENHALL_DATA=<folder>`: a separate instance with its own profile;
 - `SCREENHALL_DEBUG_PORT=<port>`: the pages answer the Chrome DevTools protocol on that port, and
   all sound is muted;
-- `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder;
-- `SCREENHALL_SLEEP_SECS=<seconds>`: hidden YouTube tabs go to sleep after that time instead of
-  five minutes.
+- `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder.
 
 Release: bump `version` in `Cargo.toml`, commit, and push an annotated tag `v<version>` whose
 message holds the release notes. `.github/workflows/release.yml` tests, builds, packs the

@@ -1,6 +1,7 @@
 //! YouTube the way the tube app has it: tabs in Screenhall's window (the host), tabs dragged out into
-//! windows of their own, one WebView2 per tab. A hidden tab keeps running while its video plays;
-//! once paused it is suspended. Restored and middle-clicked tabs are only created when first shown.
+//! windows of their own, one WebView2 per tab. Hidden tabs are never suspended: pages woken from
+//! TrySuspend kept hanging (events.log, 0.1.9). Restored and middle-clicked tabs are only created
+//! when first shown.
 
 use crate::yt_model::{self as model, HOME, MAX_CLOSED, Session, Tabs, WinSession};
 use crate::{BG, Ev, Shared, Src, Target, logical_size, on_screen, open_external};
@@ -15,9 +16,12 @@ use tao::{
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2_8,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_RENDERER,
+    ICoreWebView2_8, ICoreWebView2_20, ICoreWebView2Environment13, ICoreWebView2FrameInfo2, ICoreWebView2ProcessExtendedInfoCollection,
 };
-use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler, ProcessFailedEventHandler};
+use webview2_com::{
+    GetProcessExtendedInfosCompletedHandler, IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler, ProcessFailedEventHandler,
+};
 use windows::core::{BOOL, Interface};
 use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -31,15 +35,10 @@ const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video
     return { t: main ? main.currentTime : 0, playing: vs.some(v => !v.paused && !v.ended), href: location.href }; })()";
 /// Windows closed within this many seconds of each other count as one "close all windows".
 const BURST_GAP: f64 = 2.0;
-/// How long a hidden, paused tab stays awake before it is suspended.
-/// SCREENHALL_SLEEP_SECS shortens it for tests.
-fn sleep_after() -> std::time::Duration {
-    let secs = std::env::var("SCREENHALL_SLEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(5 * 60);
-    std::time::Duration::from_secs(secs)
-}
 
 #[derive(Debug)]
 pub enum YtEv {
+    Rebuild(u64),
     Bar(WindowId, String),
     Title(u64, String),
     /// A title from YouTube's oEmbed, for a tab whose page is not created yet.
@@ -65,6 +64,7 @@ enum BarCmd {
     Activate { i: usize },
     Close { i: usize },
     Mute { i: usize },
+    Rebuild { i: usize },
     /// Collapses or expands the tab list on the left.
     Collapse,
     /// The tab list's right edge is dragged; `done` once the mouse is released.
@@ -93,7 +93,6 @@ struct Tip {
 #[derive(Deserialize)]
 struct State {
     t: f64,
-    playing: bool,
     href: String,
 }
 
@@ -128,10 +127,9 @@ pub struct Yt {
     order: Vec<WindowId>,
     closed: Vec<Closed>,
     live: HashMap<u64, WebView>,
-    /// Hidden tabs that are not suspended yet, and since when they are hidden. A paused one sleeps
-    /// after sleep_after(), so that switching back within that time is instant.
+    /// Hidden running tabs, polled for their position.
     awake: HashMap<u64, Instant>,
-    /// The tab a small window shows or controls; it must not be suspended.
+    /// The tab a small window shows or controls.
     pub held: Option<u64>,
     /// The tab whose WebView is in the picture-in-picture window.
     pub floating: Option<u64>,
@@ -460,6 +458,8 @@ impl Yt {
         let Some(wv) = self.live.get(&id) else { return };
         self.next_check += 1;
         let n = self.next_check;
+        // Showing the tab again while a miss is pending must not start the count over.
+        let rebuild = rebuild || self.checks.get(&id).is_some_and(|c| c.1);
         self.checks.insert(id, (n, rebuild));
         // A hanging page never runs this, a frozen one never draws.
         let _ = wv.evaluate_script(&format!("requestAnimationFrame(() => window.ipc.postMessage('{{\"frame\":{n}}}'))"));
@@ -489,8 +489,8 @@ impl Yt {
         }
         let url = self.find(id).map(|(wid, i)| self.wins[&wid].tabs.list[i].url.clone()).unwrap_or_default();
         if rebuild {
-            crate::note(&self.sh.dir, &format!("tab {id}: still no frame, building it anew ({url})"));
-            self.rebuild(id);
+            crate::note(&self.sh.dir, &format!("tab {id}: still no frame, ending its page process ({url})"));
+            self.renew(id);
         } else if let Some(wv) = self.live.get(&id) {
             crate::note(&self.sh.dir, &format!("tab {id}: no frame after showing it, hiding and showing it again ({url})"));
             let _ = wv.set_visible(false);
@@ -501,11 +501,59 @@ impl Yt {
         }
     }
 
+    /// The reload. WebView2's own waits for a hanging page, up to 20 s, and a page built anew lands
+    /// in the same hanging process while that lives. So the tab's page process is ended: WebView2
+    /// reports it exited and YtEv::Failed reloads the tab in a new one.
+    fn renew(&mut self, id: u64) {
+        // Its page is gone in a moment: a frame that is due now is no sign of a hang.
+        self.checks.remove(&id);
+        let Some(wv) = self.live.get(&id) else { return };
+        let frame = wv.webview().cast::<ICoreWebView2_20>().ok().and_then(|c| {
+            let mut f = 0;
+            unsafe { c.FrameId(&mut f) }.ok().map(|_| f)
+        });
+        let env = wv.environment().cast::<ICoreWebView2Environment13>().ok();
+        // Runtimes before 2023 have neither: then building it anew is all there is.
+        let (Some(frame), Some(env)) = (frame, env) else { return self.rebuild(id) };
+        let (p, dir) = (self.sh.proxy.clone(), self.sh.dir.clone());
+        let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |_, infos| {
+            match infos.and_then(|i| renderer_of(&i, frame)) {
+                Some(pid) if end_process(pid) => {}
+                _ => {
+                    crate::note(&dir, &format!("tab {id}: its page process was not found, building it anew"));
+                    let _ = p.send_event(Ev::Yt(YtEv::Rebuild(id)));
+                }
+            }
+            Ok(())
+        }));
+        if unsafe { env.GetProcessExtendedInfos(&handler) }.is_err() {
+            self.rebuild(id);
+        }
+    }
+
     /// Throws the tab's page away and builds it again at its address, shown where it was.
     fn rebuild(&mut self, id: u64) {
-        let Some((wid, _)) = self.find(id) else { return };
-        self.live.remove(&id);
+        let Some((wid, i)) = self.find(id) else { return };
+        if self.floating == Some(id) {
+            if let Some(wv) = self.live.get(&id) {
+                let _ = wv.reload();
+            }
+            return;
+        }
+        self.checks.remove(&id);
+        let muted = self.live.remove(&id).map(|wv| {
+            // The browser process knows the address even while the page hangs; the polled one lags.
+            if let Some(url) = wv.url().ok().filter(|u| model::allowed(u)) {
+                self.wins.get_mut(&wid).unwrap().tabs.list[i].url = url;
+            }
+            audio(&wv).1
+        });
         self.build_tab(wid, id);
+        if muted == Some(true) {
+            if let Ok(core) = self.live[&id].webview().cast::<ICoreWebView2_8>() {
+                let _ = unsafe { core.SetIsMuted(true) };
+            }
+        }
         if self.wins[&wid].shown == Some(id) {
             let w = &self.wins[&wid];
             let wv = &self.live[&id];
@@ -516,7 +564,7 @@ impl Yt {
         self.render_bar(wid);
     }
 
-    /// Hides a tab. It stays awake while its video plays and is suspended a while after it is paused.
+    /// Hides a tab. It keeps running.
     fn leave(&mut self, id: u64) {
         let Some(wv) = self.live.get(&id) else { return };
         let _ = wv.set_visible(false);
@@ -726,12 +774,9 @@ impl Yt {
     }
 
     /// Reloads what is on screen in Screenhall's window.
-    pub fn reload(&self) {
-        if let Some(w) = self.wins.get(&self.host) {
-            if let Some(wv) = w.tabs.list.get(w.tabs.active).and_then(|t| self.live.get(&t.id)) {
-                crate::wake(wv);
-                let _ = wv.reload();
-            }
+    pub fn reload(&mut self) {
+        if let Some(id) = self.wins.get(&self.host).and_then(|w| w.tabs.list.get(w.tabs.active)).map(|t| t.id).filter(|id| self.live.contains_key(id)) {
+            self.renew(id);
         }
     }
 
@@ -809,13 +854,16 @@ impl Yt {
             }
             BarCmd::Back => self.script(wid, "history.back()"),
             BarCmd::Forward => self.script(wid, "history.forward()"),
-            // Not a script: a page that hangs would not run it.
-            // A page that still does not draw afterwards is built anew.
             BarCmd::Reload => {
                 if let Some(id) = self.wins[&wid].shown.filter(|id| self.live.contains_key(id)) {
-                    crate::wake(&self.live[&id]);
-                    let _ = self.live[&id].reload();
-                    self.check(id, true);
+                    self.renew(id);
+                }
+            }
+            // Right click on a tab: shows it and reloads it.
+            BarCmd::Rebuild { i } => {
+                self.activate(wid, i);
+                if let Some(id) = self.wins[&wid].shown.filter(|id| self.live.contains_key(id)) {
+                    self.renew(id);
                 }
             }
             BarCmd::Key { key } => self.key(target, wid, &key),
@@ -968,12 +1016,6 @@ impl Yt {
                 if model::allowed(&s.href) {
                     tab.url = s.href;
                 }
-                if self.awake.get(&id).is_some_and(|t| t.elapsed() >= sleep_after()) && !s.playing && self.held != Some(id) && !self.is_shown(id) {
-                    self.awake.remove(&id);
-                    if let Some(wv) = self.live.get(&id) {
-                        crate::suspend(wv, &self.sh.dir, format!("tab {id}"));
-                    }
-                }
             }
             YtEv::Audio(id) => {
                 if let Some((wid, _)) = self.find(id) {
@@ -981,6 +1023,7 @@ impl Yt {
                 }
             }
             YtEv::Checked(id, n) => self.checked(id, n),
+            YtEv::Rebuild(id) => self.rebuild(id),
             YtEv::Failed(id, kind) => {
                 crate::note(&self.sh.dir, &format!("tab {id}: page process failed, kind {}", kind.0));
                 // What Microsoft advises: a crashed page reloads, a hanging one that the user looks
@@ -990,7 +1033,7 @@ impl Yt {
                         let _ = wv.reload();
                     }
                 } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE && self.drawable(id) {
-                    self.rebuild(id);
+                    self.renew(id);
                 }
             }
             YtEv::Drop { tab, to, at } => {
@@ -1080,4 +1123,42 @@ fn oembed_title(url: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let title = v["title"].as_str()?.trim();
     (!title.is_empty()).then(|| title.to_string())
+}
+
+/// The renderer process that draws the main frame `frame`.
+fn renderer_of(infos: &ICoreWebView2ProcessExtendedInfoCollection, frame: u32) -> Option<u32> {
+    let mut n = 0;
+    unsafe { infos.Count(&mut n) }.ok()?;
+    (0..n).find_map(|i| unsafe {
+        let info = infos.GetValueAtIndex(i).ok()?;
+        let process = info.ProcessInfo().ok()?;
+        let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+        process.Kind(&mut kind).ok()?;
+        if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+            return None;
+        }
+        let frames = info.AssociatedFrameInfos().ok()?.GetIterator().ok()?;
+        let mut more = BOOL::default();
+        while frames.HasCurrent(&mut more).is_ok() && more.as_bool() {
+            let mut f = 0;
+            if frames.GetCurrent().ok()?.cast::<ICoreWebView2FrameInfo2>().ok()?.FrameId(&mut f).is_ok() && f == frame {
+                let mut pid = 0;
+                process.ProcessId(&mut pid).ok()?;
+                return Some(pid as u32);
+            }
+            frames.MoveNext(&mut more).ok()?;
+        }
+        None
+    })
+}
+
+fn end_process(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
+        let ok = TerminateProcess(h, 1).is_ok();
+        let _ = CloseHandle(h);
+        ok
+    }
 }
