@@ -116,7 +116,7 @@ enum Ev {
     /// Something the settings page shows changed elsewhere.
     SettingsChanged,
     Mini(String),
-    /// From the note after an update: "height:<pixels>" once it is laid out, or "close".
+    /// From the card after an update: "height:<pixels>" once it is laid out, or "close".
     News(String),
     Open(usize, String),
     Playing(usize, bool),
@@ -218,7 +218,7 @@ struct App {
     /// At most one of the two windows is open, and it belongs to `now`.
     pip: Option<Pip>,
     mini: Option<Mini>,
-    /// What the last update brought, for some seconds after the first start.
+    /// What the last update brought, from the first start after it until the user closes it.
     news: Option<news::News>,
     /// A browse page kept quiet because something else plays.
     muted: Option<usize>,
@@ -885,6 +885,9 @@ impl App {
     fn layout(&self, id: WindowId) {
         if id == self.window.id() {
             self.place_dock();
+            if let Some(n) = &self.news {
+                n.fit(&self.window);
+            }
             for w in self.inner_small() {
                 float::follow(w, &self.window, 0, 0);
             }
@@ -1341,7 +1344,7 @@ impl App {
             Ev::News(msg) => {
                 if msg == "close" {
                     self.news = None;
-                } else if let (Some(n), Some(height)) = (&self.news, msg.strip_prefix("height:").and_then(|h| h.parse().ok())) {
+                } else if let (Some(n), Some(height)) = (&mut self.news, msg.strip_prefix("height:").and_then(|h| h.parse().ok())) {
                     n.show(&self.window, height);
                 }
             }
@@ -1543,8 +1546,8 @@ fn main() {
         Page::Settings => app.open_settings(&event_loop, None),
         page => app.go(&event_loop, page),
     }
-    if !news.is_empty() {
-        app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &news));
+    if let Some(update) = news {
+        app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &update));
     }
     let (dir, p) = (app.sh.dir.clone(), proxy.clone());
     std::thread::spawn(move || run_update(&dir, &p, false));

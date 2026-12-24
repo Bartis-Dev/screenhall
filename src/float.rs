@@ -22,7 +22,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 pub(crate) const MINI_HTML: &str = include_str!("mini.html");
 const MINI: LogicalSize<f64> = LogicalSize::new(360.0, 120.0);
 const PIP_WIDTH: f64 = 480.0;
-const MARGIN: f64 = 24.0;
+pub const MARGIN: f64 = 24.0;
 
 pub struct Pip {
     pub window: Window,

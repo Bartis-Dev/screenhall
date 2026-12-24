@@ -5,36 +5,55 @@
 <!--THEME-->
 <style>
   * { box-sizing: border-box; margin: 0; }
-  html { height: 100%; overflow: hidden; background: var(--surface); }
-  body { padding: 14px 16px; color: var(--text); font: 13px/1.45 var(--font); user-select: none; }
-  header { display: flex; align-items: flex-start; gap: 8px; }
-  h1 { flex: 1; font: 600 13px/1.45 var(--font); }
-  ul { margin: 6px 0 0; padding-left: 16px; color: var(--text-dim); }
+  html { height: 100%; background: var(--surface); }
+  body { height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 14px; padding: 18px; color: var(--text); font: 14px/1.45 var(--font); user-select: none; }
+  /* The frame, in the accent colour so the card is noticed; it flashes once on arrival. */
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none; border: 2px solid var(--accent); border-radius: 8px; animation: arrive 1.6s ease-out .2s backwards; }
+  @keyframes arrive { from { box-shadow: inset 0 0 60px var(--accent); } to { box-shadow: inset 0 0 0 transparent; } }
+  @media (prefers-reduced-motion: reduce) { body::after { animation: none; } }
+  header { flex: none; display: flex; gap: 12px; align-items: center; }
+  header svg { flex: none; width: 40px; height: 40px; }
+  h1 { font: 600 16px/1.3 "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  #sub { color: var(--text-dim); font-size: 13px; }
+  /* Scrolls when many versions do not fit into Screenhall's window. */
+  main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--hover) transparent; }
+  section + section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+  h2 { margin-bottom: 3px; font-size: 13px; font-weight: 600; color: var(--text-dim); }
+  section:first-child h2 { font-size: 14px; color: var(--text); }
+  h2 span { margin-left: 8px; padding: 2px 8px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 12px; }
+  ul { padding-left: 18px; color: var(--text-dim); }
+  section:first-child ul { color: var(--text); }
   li + li { margin-top: 3px; }
   li::marker { color: var(--accent); }
-  button { flex: none; width: 24px; height: 24px; margin: -3px -6px 0 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-dim); display: grid; place-items: center; cursor: pointer; transition: background var(--ease); }
-  button:hover { background: var(--hover); color: var(--text); }
-  button:active { background: var(--surface-2); }
-  button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  footer { flex: none; display: flex; justify-content: flex-end; }
+  button { font: inherit; font-weight: 600; padding: 7px 18px; border: 0; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); cursor: pointer; transition: background var(--ease); }
+  button:hover { background: var(--accent-hover); }
+  button:active { background: var(--accent-active); }
 </style>
 <body>
 <header>
-  <h1 id="title"></h1>
-  <button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <!--LOGO-->
+  <div><h1>What's new in Screenhall</h1><div id="sub"></div></div>
 </header>
-<ul id="lines"></ul>
+<main id="list"></main>
+<footer><button id="close">Got it</button></footer>
 <script>
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(msg);
-  const info = /*INFO*/ {};
-  $("title").textContent = `New in Screenhall ${info.version}`;
-  $("lines").append(...info.lines.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
-  // Closes by itself, but not while the mouse is on it.
-  let timer = setTimeout(() => send("close"), 15000);
-  document.documentElement.addEventListener("pointerenter", () => clearTimeout(timer));
-  document.documentElement.addEventListener("pointerleave", () => { clearTimeout(timer); timer = setTimeout(() => send("close"), 4000); });
+  const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
+  const { from, versions } = /*INFO*/ {};
+  const many = versions.length > 1;
+  $("sub").textContent = many ? `${versions.length} updates since ${from}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
+  $("list").append(...versions.map(([version, lines], i) => {
+    const list = el("ul", ...lines.map((text) => el("li", text)));
+    // With a single version its number is in the line above already.
+    return many ? el("section", el("h2", version, ...(i ? [] : [el("span", "now installed")])), list) : el("section", list);
+  }));
   $("close").onclick = () => send("close");
   addEventListener("contextmenu", (e) => e.preventDefault());
+  // The height at which nothing scrolls: everything but the list as it is, plus the whole list.
+  document.body.style.height = "auto";
   send(`height:${Math.ceil(document.body.getBoundingClientRect().height)}`);
+  document.body.style.height = "";
 </script>
 </html>
