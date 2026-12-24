@@ -324,6 +324,20 @@ impl Settings {
         self
     }
 
+    /// What a new user picked at the first start: just these services in the dock, in this order.
+    /// Without a known one (Skip) everything stays as it is.
+    pub fn pick(&mut self, ids: &[String]) {
+        let picked: Vec<String> = ids.iter().filter(|id| index(id).is_some()).cloned().collect();
+        if picked.is_empty() {
+            return;
+        }
+        for (id, s) in &mut self.services {
+            s.enabled = picked.contains(id);
+        }
+        self.order = picked.into_iter().chain(std::mem::take(&mut self.order)).collect();
+        *self = std::mem::take(self).sanitized();
+    }
+
     /// The page a service opens with: its own, or the server the user entered for it.
     pub fn address(&self, i: usize) -> Option<String> {
         match SERVICES[i].url {
@@ -455,6 +469,12 @@ pub fn data_dir() -> PathBuf {
         return PathBuf::from(d);
     }
     PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Screenhall")
+}
+
+/// Whether nobody has used this data folder yet: no service was ever opened and no setting saved.
+/// Closing Screenhall during the onboarding leaves a session.json, but without a service in it.
+pub fn first_start(data: &Path, session: &Session) -> bool {
+    session.service.is_empty() && !data.join("settings.json").exists()
 }
 
 pub fn load_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
@@ -595,6 +615,34 @@ mod tests {
         assert_eq!(&s.order[..3], ["spotify", "twitch", "netflix"], "kept, deduplicated, the rest appended");
         assert_eq!(s.dock().first(), index("spotify").as_ref());
         assert_eq!(s.dock, DockPlace { edge: Edge::Left, at: 1.0 });
+    }
+
+    #[test]
+    fn picking_services_at_the_first_start() {
+        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut s = Settings::default();
+        s.pick(&ids(&["spotify", "gone", "ard", "spotify"]));
+        assert_eq!(s.dock(), [index("spotify").unwrap(), index("ard").unwrap()], "just the picked ones, in their order");
+        assert_eq!(&s.order[..3], ["spotify", "ard", "netflix"]);
+        assert_eq!(s.order.len(), SERVICES.len());
+        let mut skipped = Settings::default();
+        skipped.pick(&[]);
+        assert_eq!(skipped, Settings::default());
+        skipped.pick(&ids(&["gone"]));
+        assert_eq!(skipped, Settings::default(), "an empty dock would leave nothing to open");
+    }
+
+    #[test]
+    fn first_start_only_for_new_users() {
+        let dir = std::env::temp_dir().join(format!("screenhall-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let used = Session { service: "netflix".into(), ..Default::default() };
+        assert!(first_start(&dir, &Session::default()), "nothing there, or closed during the onboarding");
+        assert!(!first_start(&dir, &used), "a user from before the onboarding who never changed a setting");
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        assert!(!first_start(&dir, &Session::default()), "settings saved, session lost");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

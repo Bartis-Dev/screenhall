@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 pub const HOME: &str = "https://www.youtube.com/";
 
@@ -47,12 +48,49 @@ pub struct Session {
     /// Tabs dragged out into windows of their own.
     #[serde(default)]
     pub windows: Vec<WinSession>,
-    /// Windows closed one by one, newest first, for "reopen closed window".
+    /// Closed tabs and windows, newest first, for "reopen".
     #[serde(default)]
-    pub closed: Vec<WinSession>,
+    pub closed: Vec<Closed>,
 }
 
+/// A closed window with its tabs, or a single closed tab.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Closed {
+    #[serde(flatten)]
+    pub saved: WinSession,
+    /// Where a single closed tab stood in its list. None: a whole window.
+    #[serde(default)]
+    pub tab_at: Option<usize>,
+    /// None for those closed in an earlier run.
+    #[serde(skip)]
+    pub at: Option<Instant>,
+}
+
+impl Closed {
+    pub fn window(saved: WinSession) -> Self {
+        Closed { saved, tab_at: None, at: Some(Instant::now()) }
+    }
+
+    /// None for a tab with nothing to come back to: YouTube's start page.
+    pub fn tab(tab: Tab, at: usize) -> Option<Self> {
+        let start = tab.url.starts_with("about:") || tab.url.strip_prefix(HOME).is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']));
+        (!start).then(|| Closed { saved: WinSession { tabs: vec![tab], active: 0, bounds: None }, tab_at: Some(at), at: Some(Instant::now()) })
+    }
+}
+
+/// How many closed tabs, and besides them how many closed windows, are remembered.
 pub const MAX_CLOSED: usize = 10;
+
+/// Puts `c` on top. Tabs are closed far more often, so they never push out a window.
+pub fn remember(closed: &mut Vec<Closed>, c: Closed) {
+    closed.insert(0, c);
+    let (mut tabs, mut windows) = (0, 0);
+    closed.retain(|c| {
+        let n = if c.tab_at.is_some() { &mut tabs } else { &mut windows };
+        *n += 1;
+        *n <= MAX_CLOSED
+    });
+}
 
 /// Taskbar "Close all windows" closes the windows one after another within milliseconds.
 /// Given the ages in seconds of the closed windows (newest first, None = from an earlier run),
@@ -427,6 +465,38 @@ mod tests {
         assert_eq!(burst_len(&[Some(30.0)], 2.0), 0);
         assert_eq!(burst_len(&[None, Some(0.1)], 2.0), 0);
         assert_eq!(burst_len(&[], 2.0), 0);
+    }
+
+    #[test]
+    fn closed_tabs_never_push_out_a_window() {
+        let mut closed = Vec::new();
+        remember(&mut closed, Closed::window(WinSession::default()));
+        for i in 0..12 {
+            remember(&mut closed, Closed::tab(Tab::new(&format!("u{i}")), i).unwrap());
+        }
+        assert_eq!(closed.len(), MAX_CLOSED + 1);
+        assert_eq!((closed[0].saved.tabs[0].url.as_str(), closed[0].tab_at), ("u11", Some(11)));
+        assert_eq!(closed[9].saved.tabs[0].url, "u2");
+        assert_eq!(closed[10].tab_at, None);
+    }
+
+    #[test]
+    fn a_closed_start_page_is_not_remembered() {
+        for no in [HOME, "https://www.youtube.com/?themeRefresh=1", "about:blank"] {
+            assert_eq!(Closed::tab(Tab::new(no), 0), None, "{no}");
+        }
+        assert!(Closed::tab(Tab::new("https://www.youtube.com/watch?v=a"), 0).is_some());
+        assert!(Closed::tab(Tab::new("https://www.youtube.com/@channel"), 0).is_some());
+    }
+
+    #[test]
+    fn closed_tabs_survive_a_restart_and_old_files_hold_windows() {
+        let old: Session = serde_json::from_str(r#"{"closed":[{"tabs":[{"url":"a"}],"active":0,"bounds":null}]}"#).unwrap();
+        assert_eq!((old.closed[0].saved.tabs[0].url.as_str(), old.closed[0].tab_at), ("a", None));
+        let tab = Tab { time: 90.0, ..Tab::new("b") };
+        let s = Session { closed: vec![Closed::tab(tab, 3).unwrap()], ..Default::default() };
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((back.closed[0].tab_at, back.closed[0].saved.tabs[0].time, back.closed[0].at), (Some(3), 90.0, None));
     }
 
     #[test]

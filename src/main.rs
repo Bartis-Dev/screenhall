@@ -9,6 +9,7 @@ mod instance;
 mod model;
 mod news;
 mod shortcut;
+mod still;
 mod update;
 mod youtube;
 mod yt_model;
@@ -46,6 +47,7 @@ const PAGE_JS: &str = include_str!("page.js");
 const MEDIA_JS: &str = include_str!("media.js");
 const DOCK_HTML: &str = include_str!("dock.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
+const ONBOARDING_HTML: &str = include_str!("onboarding.html");
 const THEME_CSS: &str = include_str!("theme.css");
 const TIP_JS: &str = include_str!("tip.js");
 
@@ -88,6 +90,8 @@ enum Overlay {
 enum Page {
     Service(usize),
     Settings,
+    /// Picking services at the first start. It ends with its "done" message, not through the dock.
+    Onboarding,
 }
 
 /// A page that can play something.
@@ -113,10 +117,12 @@ enum Ev {
     DockSettled,
     Page(Src, String),
     Settings(String),
+    /// From the onboarding: the picked services.
+    Onboarding(String),
     /// Something the settings page shows changed elsewhere.
     SettingsChanged,
     Mini(String),
-    /// From the note after an update: "height:<pixels>" once it is laid out, or "close".
+    /// From the card after an update: "height:<pixels>" once it is laid out, or "close".
     News(String),
     Open(usize, String),
     Playing(usize, bool),
@@ -148,6 +154,8 @@ struct PageMsg {
     nav: Option<String>,
     /// The page drew the frame the YouTube watchdog asked for.
     frame: Option<u64>,
+    /// The page drew in its new width (drawn.js).
+    drawn: Option<u64>,
     media: Option<Media>,
     pip: Option<String>,
 }
@@ -168,6 +176,13 @@ enum SettingsCmd {
     Restart,
     Close,
     Update,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+enum OnboardingCmd {
+    /// Empty for "Skip".
+    Done { services: Vec<String> },
 }
 
 /// What every part of the app needs to create WebViews.
@@ -202,6 +217,7 @@ struct App {
     views: Vec<Option<WebView>>,
     yt: Yt,
     settings_view: Option<WebView>,
+    onboarding_view: Option<WebView>,
     update: Option<update::Dialog>,
     page: Option<Page>,
     /// Hidden services that still play.
@@ -218,7 +234,7 @@ struct App {
     /// At most one of the two windows is open, and it belongs to `now`.
     pip: Option<Pip>,
     mini: Option<Mini>,
-    /// What the last update brought, for some seconds after the first start.
+    /// What the last update brought, from the first start after it until the user closes it.
     news: Option<news::News>,
     /// A browse page kept quiet because something else plays.
     muted: Option<usize>,
@@ -440,6 +456,7 @@ impl App {
             handle: Handle::new(Instant::now()),
             views: SERVICES.iter().map(|_| None).collect(),
             settings_view: None,
+            onboarding_view: None,
             update: None,
             page: None,
             awake: HashSet::new(),
@@ -547,6 +564,7 @@ impl App {
             match self.page {
                 Some(Page::Service(i)) => self.leave(target, i),
                 Some(Page::Settings) => self.settings_view = None,
+                Some(Page::Onboarding) => self.onboarding_view = None,
                 None => {}
             }
         }
@@ -653,10 +671,8 @@ impl App {
         if let Some(m) = &self.mini {
             float::stack(&pip.window, &m.window);
         }
-        if let Some(n) = &self.news {
-            float::stack(&n.window, &pip.window);
-        }
         self.pip = Some(pip);
+        self.place_news();
     }
 
     fn open_mini(&mut self, target: &Target, src: Src) {
@@ -674,10 +690,8 @@ impl App {
         if let Some(p) = &self.pip {
             float::stack(&mini.window, &p.window);
         }
-        if let Some(n) = &self.news {
-            float::stack(&n.window, &mini.window);
-        }
         self.mini = Some(mini);
+        self.place_news();
     }
 
     fn close_mini(&mut self) {
@@ -836,6 +850,19 @@ impl App {
             self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         }
         let _ = self.dock.evaluate_script(&format!("setFullscreen({on})"));
+        self.place_news();
+    }
+
+    /// The card with the news in its corner, off the other small windows and in Screenhall's window.
+    fn place_news(&self) {
+        let Some(n) = &self.news else { return };
+        n.place(&self.window, self.sh.settings.borrow().dock.edge);
+        for other in self.pip.iter().map(|p| &p.window).chain(self.mini.iter().map(|m| &m.window)) {
+            float::stack(&n.window, other);
+        }
+        if !self.window.is_minimized() {
+            float::follow(&n.window, &self.window, 0, 0);
+        }
     }
 
     /// The dock's fullscreen button: like F11 on the page on screen. Out of a page's own
@@ -888,13 +915,14 @@ impl App {
             for w in self.inner_small() {
                 float::follow(w, &self.window, 0, 0);
             }
+            self.place_news();
             for (i, wv) in self.views.iter().enumerate() {
                 let floats = self.pip.as_ref().is_some_and(|p| p.src == Src::Service(i));
                 if let Some(wv) = wv.as_ref().filter(|_| !floats) {
                     let _ = wv.set_bounds(fill(&self.window));
                 }
             }
-            if let Some(wv) = &self.settings_view {
+            for wv in [&self.settings_view, &self.onboarding_view].into_iter().flatten() {
                 let _ = wv.set_bounds(fill(&self.window));
             }
         } else if let Some(p) = self.pip.as_ref().filter(|p| p.window.id() == id) {
@@ -903,6 +931,8 @@ impl App {
             }
         } else if let Some(m) = self.mini.as_ref().filter(|m| m.window.id() == id) {
             let _ = m.view.set_bounds(fill(&m.window));
+        } else if let Some(n) = self.news.as_ref().filter(|n| n.window.id() == id) {
+            let _ = n.view.set_bounds(fill(&n.window));
         }
         self.yt.layout(id);
     }
@@ -929,6 +959,10 @@ impl App {
     fn mouse(&mut self) {
         if let Some(pip) = &mut self.pip {
             pip.settle(self.media.get(&pip.src).map_or(0.0, |m| m.aspect));
+        }
+        // The onboarding shows a dock of its own.
+        if self.page == Some(Page::Onboarding) {
+            return;
         }
         let mut p = POINT::default();
         if self.window.is_minimized() || unsafe { GetCursorPos(&mut p) }.is_err() {
@@ -980,6 +1014,7 @@ impl App {
             self.moving = false;
             let _ = self.sh.save_settings(&self.sh.settings.borrow());
             let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+            self.place_news();
             return;
         }
         let to = DockPlace::nearest(x, y, width, height);
@@ -1055,6 +1090,26 @@ impl App {
         let _ = unsafe { SetWindowPos(HWND(self.dock_window.hwnd() as _), None, origin.x + x, origin.y + y, w, h, flags) };
     }
 
+    /// The first start: the user picks the services for the dock.
+    fn open_onboarding(&mut self) {
+        let p = self.sh.proxy.clone();
+        let services = script_json(&describe(0..SERVICES.len()));
+        let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+            .with_additional_browser_args(&self.sh.args)
+            .with_html(themed(ONBOARDING_HTML).replace("/*SERVICES*/ []", &services))
+            .with_background_color(BG)
+            .with_bounds(fill(&self.window))
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(Ev::Onboarding(req.body().clone()));
+            })
+            .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+            .build_as_child(&*self.window)
+            .expect("create onboarding page");
+        let _ = wv.focus();
+        self.onboarding_view = Some(wv);
+        self.page = Some(Page::Onboarding);
+    }
+
     /// Opens the settings page. `tab`: the service whose settings to show.
     fn open_settings(&mut self, target: &Target, tab: Option<&str>) {
         self.go(target, Page::Settings);
@@ -1086,7 +1141,7 @@ impl App {
             "settings": &*self.sh.settings.borrow(),
             "services": describe(self.sh.settings.borrow().order.iter().filter_map(|id| model::index(id))),
             "qualities": yt_model::QUALITIES,
-            "closed": self.yt.closed_titles(),
+            "closed": self.yt.closed_windows(),
             "shell": { "startmenu": shortcut::exists("startmenu"), "autostart": shortcut::exists("autostart") },
             "gpu": self.gpu,
             "version": env!("CARGO_PKG_VERSION"),
@@ -1265,6 +1320,9 @@ impl App {
                 if let Some(cmd) = msg.pip {
                     self.pip_cmd(target, src, &cmd);
                 }
+                if let Some(n) = msg.drawn {
+                    self.yt.drawn(n);
+                }
                 match src {
                     Src::Tab(id) => self.yt.page(target, id, key, msg.nav, msg.frame),
                     Src::Service(_) => {
@@ -1281,6 +1339,17 @@ impl App {
                     self.settings_cmd(target, cmd);
                 }
             }
+            // A second click may arrive after the page has gone.
+            Ev::Onboarding(body) if self.page == Some(Page::Onboarding) => {
+                if let Ok(OnboardingCmd::Done { services }) = serde_json::from_str(&body) {
+                    let mut settings = self.sh.settings.borrow().clone();
+                    settings.pick(&services);
+                    self.change_settings(settings);
+                    let first = self.last_page();
+                    self.go(target, first);
+                }
+            }
+            Ev::Onboarding(_) => {}
             Ev::SettingsChanged => self.render_settings(None),
             Ev::UpdateStatus(msg) => {
                 if let Some(wv) = &self.settings_view {
@@ -1341,8 +1410,10 @@ impl App {
             Ev::News(msg) => {
                 if msg == "close" {
                     self.news = None;
-                } else if let (Some(n), Some(height)) = (&self.news, msg.strip_prefix("height:").and_then(|h| h.parse().ok())) {
-                    n.show(&self.window, height);
+                    news::confirm(&self.sh.dir);
+                } else if let Some(n) = &mut self.news {
+                    n.height = msg.strip_prefix("height:").and_then(|h| h.parse().ok());
+                    self.place_news();
                 }
             }
             Ev::Open(i, url) => {
@@ -1390,6 +1461,7 @@ impl App {
             Some(Page::Service(i)) if i == model::youtube() => self.yt.shown().and_then(|id| self.yt.view(id)),
             Some(Page::Service(i)) => self.views[i].as_ref(),
             Some(Page::Settings) => self.settings_view.as_ref(),
+            Some(Page::Onboarding) => self.onboarding_view.as_ref(),
             None => None,
         };
         if let Some(wv) = view {
@@ -1539,12 +1611,14 @@ fn main() {
         settings: RefCell::new(settings),
     });
     let mut app = App::new(&event_loop, shared);
+    let first = model::first_start(&app.sh.dir, &app.session);
     match app.last_page() {
+        _ if first => app.open_onboarding(),
         Page::Settings => app.open_settings(&event_loop, None),
         page => app.go(&event_loop, page),
     }
-    if !news.is_empty() {
-        app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &news));
+    if let Some(update) = news.filter(|_| !first) {
+        app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &update));
     }
     let (dir, p) = (app.sh.dir.clone(), proxy.clone());
     std::thread::spawn(move || run_update(&dir, &p, false));
@@ -1604,10 +1678,19 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_answers_parse() {
+        for (body, want) in [(r#"{"cmd":"done","services":["spotify"]}"#, &["spotify"][..]), (r#"{"cmd":"done","services":[]}"#, &[])] {
+            let super::OnboardingCmd::Done { services } = serde_json::from_str(body).unwrap();
+            assert_eq!(services, want);
+        }
+    }
+
+    #[test]
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
-        for html in [super::DOCK_HTML, super::SETTINGS_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
+        assert!(super::ONBOARDING_HTML.contains("/*SERVICES*/ []"));
+        for html in [super::DOCK_HTML, super::SETTINGS_HTML, super::ONBOARDING_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
             assert!(super::themed(html).contains("--accent: #7c8cff"), "a page without the THEME marker");
         }
     }

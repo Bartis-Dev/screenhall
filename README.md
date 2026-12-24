@@ -13,8 +13,9 @@ tabs lacks:
   into a **mini player** with cover, title, controls and a timeline.
 - Starting something **pauses what played before**, and trailers on browse pages stay quiet.
 
-Netflix, Prime Video, Disney+, HBO Max, Crunchyroll, Twitch, YouTube and Spotify are in the dock
-from the start. Apple TV, Paramount+, WOW, RTL+, Joyn, DAZN, ARD Mediathek, ZDF, ARTE, Plex, Kick,
+The first start asks which services you use and puts them in the dock; skip it and you get
+Netflix, Prime Video, Disney+, HBO Max, Crunchyroll, Twitch, YouTube and Spotify. Apple TV,
+Paramount+, WOW, RTL+, Joyn, DAZN, ARD Mediathek, ZDF, ARTE, Plex, Kick,
 YouTube Music, SoundCloud, Apple Music, the live TV of waipu.tv, Zattoo, Pluto TV, MagentaTV and
 MagentaSport, and your own Jellyfin server can be switched on in the settings. Jellyfin asks for
 the server's address (like `http://192.168.1.5:8096`) when you first open it.
@@ -58,8 +59,8 @@ apps or stay inside Screenhall's window, separately for video services and for m
 
 YouTube gets the tab list of a browser on the left: drag its edge to make it wider or narrower,
 collapse it to thumbnails, drag tabs out into windows of their own or onto another window's
-list. Closed windows can be reopened, every tab comes back at the next start, and the settings
-hold a default volume (can be switched off), quality and theater mode.
+list. The clock at the top lists recently closed tabs and windows, every tab comes back at the next
+start, and the settings hold a default volume (can be switched off), quality and theater mode.
 
 | Action | How |
 |---|---|
@@ -67,7 +68,7 @@ hold a default volume (can be switched off), quality and theater mode.
 | Close tab | middle click on it, or Ctrl+W |
 | Reload tab | right click on it, or F5 for the shown one |
 | Switch tabs | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 |
-| Reopen a closed window | Ctrl+Shift+T |
+| Reopen the last closed tab or window | Ctrl+Shift+T, or pick one under the clock above the tabs |
 
 ### Passwords with Bitwarden
 
@@ -130,7 +131,7 @@ For tests next to a running copy:
 - `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder.
 
 What a change brings goes into [CHANGELOG.md](CHANGELOG.md) with the change itself, in one short
-line. Screenhall shows the lines of the new version in a small note after an update.
+line. Screenhall shows them in a small card after an update, for every version since the last one.
 
 Release: bump `version` in `Cargo.toml` (the tests fail if `CHANGELOG.md` has no section for it), commit, and push an annotated tag `v<version>` whose
 message holds the release notes. `.github/workflows/release.yml` tests, builds, packs the

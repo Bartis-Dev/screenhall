@@ -1,80 +1,114 @@
-//! The small note after an update: what the new version brought. Its text is CHANGELOG.md, built
-//! into the exe. It sits in the corner of Screenhall's window, never takes the keyboard, and closes
-//! by itself.
+//! The card after an update: what the new version brought, and every version skipped before it. Its
+//! text is CHANGELOG.md, built into the exe. It sits in the corner of Screenhall's window, never
+//! takes the keyboard, and stays until the user closes it.
 
+use crate::model::Edge;
 use crate::{BG, Ev, Shared, Target, fill, float};
+use serde::Serialize;
 use std::path::Path;
-use tao::{dpi::LogicalSize, window::Window};
+use tao::{dpi::LogicalSize, platform::windows::WindowExtWindows, window::Window};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 pub(crate) const NEWS_HTML: &str = include_str!("news.html");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
-const WIDTH: f64 = 340.0;
-/// The page reports the height its text needs, within these bounds.
-const HEIGHT: (f64, f64) = (60.0, 320.0);
-/// After several skipped versions the note still has to be short.
-const MAX_LINES: usize = 5;
+const LOGO: &str = include_str!("../assets/logo.svg");
+const WIDTH: f64 = 390.0;
+/// The page reports the height its text needs. It gets it within these bounds and as far as
+/// Screenhall's window has room, with some left for the dock; beyond that its list scrolls.
+const MIN_HEIGHT: f64 = 120.0;
+const MAX_HEIGHT: f64 = 560.0;
+const DOCK_ROOM: f64 = 130.0;
+/// The first version that kept `last-version`.
+const FIRST_KEPT: &str = "0.1.11";
+
+/// The update that just happened.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Update<'a> {
+    /// The version before, if known.
+    from: Option<String>,
+    /// Every version since then with its lines, newest first.
+    versions: Vec<(&'a str, Vec<&'a str>)>,
+}
 
 fn parts(version: &str) -> Vec<u64> {
     version.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
 
-/// The lines of every version after `last` up to `current`, newest first; just those of `current`
-/// if `last` is not known.
-fn lines<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<&'a str> {
+/// Every version after `last` up to `current` with its lines, newest first. If `last` is not
+/// known, it is older than `FIRST_KEPT`: what came with that one or later is new for sure.
+fn versions<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<(&'a str, Vec<&'a str>)> {
     let (last, current) = (last.map(parts), parts(current));
-    let (mut wanted, mut out) = (false, Vec::new());
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in changelog.lines() {
         if let Some(version) = line.strip_prefix("## ") {
-            let v = parts(version);
-            wanted = v == current && last.is_none() || last.as_ref().is_some_and(|l| v > *l && v <= current);
-        } else if let Some(text) = line.strip_prefix("- ").filter(|_| wanted) {
-            if !out.contains(&text) {
-                out.push(text);
-            }
+            out.push((version.trim(), Vec::new()));
+        } else if let (Some(text), Some(section)) = (line.strip_prefix("- "), out.last_mut()) {
+            section.1.push(text);
         }
     }
-    // What was repaired matters less than what is new.
-    out.sort_by_key(|&l| l == "Bug fixes");
-    out.truncate(MAX_LINES);
+    out.retain(|(version, lines)| {
+        let v = parts(version);
+        !lines.is_empty() && v <= current && last.as_ref().map_or(v == current || v >= parts(FIRST_KEPT), |l| v > *l)
+    });
     out
 }
 
-/// What to show at this start: nothing unless this is the first start of a newer version. The
-/// version that ran last is kept in `<data>\last-version`.
-pub fn pending(data: &Path) -> Vec<&'static str> {
+/// What to show at this start: nothing unless a newer version runs than the one whose news the user
+/// confirmed last. That one is kept in `<data>\last-version`; see `confirm`.
+/// Until then every start also makes Windows read the icons again.
+pub fn pending(data: &Path) -> Option<Update<'static>> {
+    let last = std::fs::read_to_string(data.join("last-version"));
+    if last.map_or(true, |v| v.trim() != crate::update::CURRENT) {
+        crate::shortcut::refresh_icons();
+    }
     pending_in(data, CHANGELOG, crate::update::CURRENT)
 }
 
-fn pending_in<'a>(data: &Path, changelog: &'a str, current: &str) -> Vec<&'a str> {
-    let file = data.join("last-version");
-    let last = std::fs::read_to_string(&file).ok().map(|v| v.trim().to_string());
-    if last.as_deref() == Some(current) {
-        return Vec::new();
-    }
-    let _ = std::fs::write(&file, current);
-    // Versions before 0.1.11 did not keep the file, but they left a session behind. Without one
+fn pending_in<'a>(data: &Path, changelog: &'a str, current: &str) -> Option<Update<'a>> {
+    let file = std::fs::read_to_string(data.join("last-version"));
+    // Versions before 0.1.11 did not keep the file, but they left a session behind. Without either
     // this is a new user, to whom everything is new.
-    if last.is_none() && !data.join("session.json").exists() {
-        return Vec::new();
+    let new_user = file.is_err() && !data.join("session.json").exists();
+    let last = file.ok().map(|v| v.trim().to_string()).filter(|v| v.split('.').all(|p| p.parse::<u64>().is_ok()));
+    if last.as_deref() == Some(current) {
+        return None;
     }
-    lines(changelog, last.as_deref(), current)
+    let versions = if new_user { Vec::new() } else { versions(changelog, last.as_deref(), current) };
+    if versions.is_empty() {
+        confirm_in(data, current);
+        return None;
+    }
+    Some(Update { from: last, versions })
+}
+
+/// The user closed the card. Until then it comes back at the next start, together with the news of
+/// any version installed meanwhile.
+pub fn confirm(data: &Path) {
+    confirm_in(data, crate::update::CURRENT);
+}
+
+fn confirm_in(data: &Path, current: &str) {
+    let _ = std::fs::write(data.join("last-version"), current);
 }
 
 pub struct News {
     pub window: Window,
     pub view: WebView,
+    /// What the page asked for, in logical pixels.
+    pub height: Option<f64>,
 }
 
 impl News {
-    /// Stays hidden until the page reported its height, see `show`.
-    pub fn new(target: &Target, main: &Window, sh: &Shared, lines: &[&str]) -> News {
-        let window = float::build(target, main, true, "What's new in Screenhall", LogicalSize::new(WIDTH, HEIGHT.0), false);
-        let info = serde_json::json!({ "version": crate::update::CURRENT, "lines": lines });
+    /// Stays hidden until the page reported its height, see `place`.
+    pub fn new(target: &Target, main: &Window, sh: &Shared, update: &Update) -> News {
+        let window = float::build(target, main, true, "What's new in Screenhall", LogicalSize::new(WIDTH, MIN_HEIGHT), false);
+        let info = serde_json::json!(update);
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
-            .with_html(crate::themed(NEWS_HTML).replace("/*INFO*/ {}", &crate::script_json(&info)))
+            .with_html(crate::themed(NEWS_HTML).replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &crate::script_json(&info)))
             .with_background_color(BG)
             .with_focused(false)
             .with_bounds(fill(&window))
@@ -84,13 +118,23 @@ impl News {
             .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
             .build_as_child(&window)
             .expect("create news");
-        News { window, view }
+        News { window, view, height: None }
     }
 
-    pub fn show(&self, main: &Window, height: f64) {
-        let size = LogicalSize::new(WIDTH, height.clamp(HEIGHT.0, HEIGHT.1));
-        float::place(&self.window, main, size, None, true);
-        let _ = self.view.set_bounds(fill(&self.window));
+    /// Puts the card into the corner of Screenhall's window that is farthest from the dock.
+    pub fn place(&self, main: &Window, dock: Edge) {
+        // A minimized window has no size to go by; its owned windows are hidden with it.
+        let Some(height) = self.height.filter(|_| !main.is_minimized()) else { return };
+        let (f, area) = (main.scale_factor(), float::client(main));
+        let px = |v: f64| (v * f).round() as i32;
+        let room = (area.bottom - area.top) as f64 / f - float::MARGIN - DOCK_ROOM;
+        let (w, h) = (px(WIDTH), px(height.min(room).clamp(MIN_HEIGHT, MAX_HEIGHT)));
+        let margin = px(float::MARGIN);
+        let x = if dock == Edge::Right { area.left + margin } else { area.right - w - margin };
+        let y = if dock == Edge::Bottom { area.top + margin } else { area.bottom - h - margin };
+        // Not over a film in fullscreen; it is back afterwards.
+        let show = if main.fullscreen().is_some() { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
+        let _ = unsafe { SetWindowPos(HWND(self.window.hwnd() as _), None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | show) };
     }
 }
 
@@ -104,32 +148,43 @@ mod tests {
     fn this_version_has_news() {
         let current = crate::update::CURRENT;
         assert!(CHANGELOG.lines().any(|l| l.strip_prefix("## ") == Some(current)), "CHANGELOG.md has no section for {current}");
-        assert!(!lines(CHANGELOG, None, current).is_empty(), "the section for {current} is empty");
+        assert!(!versions(CHANGELOG, None, current).is_empty(), "the section for {current} is empty");
         for line in CHANGELOG.lines().filter(|l| l.starts_with("- ")) {
             assert!(line.chars().count() <= 90, "too long for the note: {line}");
         }
     }
 
     #[test]
-    fn collects_skipped_versions_without_repeats() {
-        assert_eq!(lines(LOG, Some("0.1.9"), "0.2.0"), ["Big thing", "Small thing", "Bug fixes"]);
-        assert_eq!(lines(LOG, Some("0.1.10"), "0.2.0"), ["Big thing", "Bug fixes"]);
-        assert_eq!(lines(LOG, None, "0.2.0"), ["Big thing", "Bug fixes"]);
-        assert!(lines(LOG, Some("0.3.0"), "0.2.0").is_empty(), "nothing is new after going back");
+    fn lists_every_skipped_version() {
+        let new = ("0.2.0", vec!["Bug fixes", "Big thing"]);
+        let skipped = ("0.1.10", vec!["Bug fixes", "Small thing"]);
+        assert_eq!(versions(LOG, Some("0.1.9"), "0.2.0"), [new.clone(), skipped]);
+        assert_eq!(versions(LOG, Some("0.1.10"), "0.2.0"), [new.clone()]);
+        assert_eq!(versions(LOG, None, "0.2.0"), [new]);
+        assert_eq!(versions(LOG, None, "0.3.0").len(), 2, "from before the version was kept");
+        assert!(versions(LOG, Some("0.3.0"), "0.2.0").is_empty(), "nothing is new after going back");
     }
 
     #[test]
-    fn shows_once_after_an_update_and_never_to_new_users() {
+    fn shows_until_confirmed_after_an_update_and_never_to_new_users() {
+        let update = |from: Option<&str>| Some(Update { from: from.map(Into::into), versions: vec![("0.1.10", vec!["Bug fixes", "Small thing"])] });
         let dir = std::env::temp_dir().join(format!("screenhall-news-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(pending_in(&dir, LOG, "0.1.9").is_empty(), "first start ever");
-        assert_eq!(pending_in(&dir, LOG, "0.1.10"), ["Small thing", "Bug fixes"]);
-        assert!(pending_in(&dir, LOG, "0.1.10").is_empty(), "second start");
+        assert_eq!(pending_in(&dir, LOG, "0.1.9"), None, "first start ever");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")));
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "quit without closing the card");
+        assert_eq!(pending_in(&dir, LOG, "0.2.0").unwrap().versions.len(), 2, "updated again without closing it");
+        confirm_in(&dir, "0.1.10");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), None, "second start");
+        assert_eq!(pending_in(&dir, LOG, "0.1.9"), None, "an older version again");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "and back");
+        std::fs::write(dir.join("last-version"), "gibberish").unwrap();
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(None), "a broken file");
         // From a version that did not keep the file yet.
         std::fs::remove_file(dir.join("last-version")).unwrap();
         std::fs::write(dir.join("session.json"), "{}").unwrap();
-        assert_eq!(pending_in(&dir, LOG, "0.1.10"), ["Small thing", "Bug fixes"]);
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(None));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
