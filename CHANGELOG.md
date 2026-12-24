@@ -10,6 +10,7 @@ fail when the version in `Cargo.toml` has no section.
 - Bug fixes
 - After an update, a bigger card lists what is new, also from versions you skipped
 - YouTube: close tabs in the collapsed list, with the X beside a tab's name
+- YouTube: the clock above the tab list brings back closed tabs, as does Ctrl+Shift+T
 
 ## 0.1.12
 - A new app icon: three screens of coloured glass

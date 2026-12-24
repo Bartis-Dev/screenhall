@@ -59,8 +59,8 @@ apps or stay inside Screenhall's window, separately for video services and for m
 
 YouTube gets the tab list of a browser on the left: drag its edge to make it wider or narrower,
 collapse it to thumbnails, drag tabs out into windows of their own or onto another window's
-list. Closed windows can be reopened, every tab comes back at the next start, and the settings
-hold a default volume (can be switched off), quality and theater mode.
+list. The clock at the top lists recently closed tabs and windows, every tab comes back at the next
+start, and the settings hold a default volume (can be switched off), quality and theater mode.
 
 | Action | How |
 |---|---|
@@ -68,7 +68,7 @@ hold a default volume (can be switched off), quality and theater mode.
 | Close tab | middle click on it, or Ctrl+W |
 | Reload tab | right click on it, or F5 for the shown one |
 | Switch tabs | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 |
-| Reopen a closed window | Ctrl+Shift+T |
+| Reopen the last closed tab or window | Ctrl+Shift+T, or pick one under the clock above the tabs |
 
 ### Passwords with Bitwarden
 
