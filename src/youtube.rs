@@ -3,6 +3,7 @@
 //! TrySuspend kept hanging (events.log, 0.1.9). Restored and middle-clicked tabs are only created
 //! when first shown.
 
+use crate::still::Still;
 use crate::yt_model::{self as model, HOME, MAX_CLOSED, Session, Tabs, WinSession};
 use crate::{BG, Ev, Shared, Src, Target, logical_size, on_screen, open_external};
 use serde::Deserialize;
@@ -28,6 +29,7 @@ use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWin
 pub(crate) const BAR_HTML: &str = include_str!("yt_bar.html");
 const PAGE_JS: &str = include_str!("yt_page.js");
 const TIP_OUT_JS: &str = include_str!("tip_out.js");
+const DRAWN_JS: &str = include_str!("drawn.js");
 // YouTube pages hold more than one <video> (the hover preview player too), so "playing" looks at
 // all of them and the position comes from the main player (#movie_player).
 const STATE_JS: &str = "(() => { const vs = [...document.querySelectorAll('video')]; \
@@ -51,12 +53,17 @@ pub enum YtEv {
     Drop { tab: u64, to: WindowId, at: String },
     /// Time is up for the watchdog's check with this number.
     Checked(u64, u64),
+    /// Time is up for the still with this number.
+    Uncover(u64),
     /// WebView2 reports the tab's page process as crashed or hanging.
     Failed(u64, COREWEBVIEW2_PROCESS_FAILED_KIND),
 }
 
 /// How long a shown tab gets to draw a frame before the watchdog acts.
 const DRAW_WITHIN: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// How long a still may cover a window whose pages do not report their new picture.
+const COVER_AT_MOST: std::time::Duration = std::time::Duration::from_millis(400);
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -80,6 +87,8 @@ enum BarCmd {
     Forward,
     Reload,
     Key { key: String },
+    /// The tab list drew in its new width (drawn.js).
+    Drawn { n: u64 },
 }
 
 /// See tip_out.js.
@@ -106,6 +115,14 @@ struct Win {
     fullscreen: bool,
     /// Place and size before the window was minimized, which reports garbage meanwhile.
     last: std::cell::Cell<Option<[f64; 4]>>,
+}
+
+/// Covers a window while its tab list and page change width.
+struct Cover {
+    _still: Still,
+    n: u64,
+    /// Who still has to draw: the tab list and the page.
+    waiting: u8,
 }
 
 struct Closed {
@@ -137,6 +154,8 @@ pub struct Yt {
     /// miss builds the page anew (the first one only hides and shows it again).
     checks: HashMap<u64, (u64, bool)>,
     next_check: u64,
+    covers: HashMap<WindowId, Cover>,
+    next_cover: u64,
     /// The tab whose page shows a tooltip of the tab list.
     tipped: Option<u64>,
 }
@@ -195,6 +214,8 @@ impl Yt {
             floating: None,
             checks: HashMap::new(),
             next_check: 0,
+            covers: HashMap::new(),
+            next_cover: 0,
             tipped: None,
         }
     }
@@ -812,11 +833,13 @@ impl Yt {
                 }
             }
             BarCmd::Collapse => {
+                self.cover_all();
                 let mut s = self.sh.settings.borrow_mut();
                 s.youtube.collapsed = !s.youtube.collapsed;
                 let _ = self.sh.save_settings(&s);
                 drop(s);
                 self.layout_all();
+                self.uncover_when_drawn();
                 let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
             }
             BarCmd::Width { width, done } => {
@@ -867,6 +890,7 @@ impl Yt {
                 }
             }
             BarCmd::Key { key } => self.key(target, wid, &key),
+            BarCmd::Drawn { n } => self.drawn(n),
         }
     }
 
@@ -918,6 +942,56 @@ impl Yt {
             self.layout(wid);
             self.render_bar(wid);
         }
+    }
+
+    /// Lays a still over every window with a tab on screen, so that a new width of the tab list shows
+    /// at once and finished instead of page and scroll bar jumping there. One that is still up stays.
+    fn cover_all(&mut self) {
+        for (&wid, w) in &self.wins {
+            if w.fullscreen || self.covers.contains_key(&wid) || !w.shown.is_some_and(|id| self.drawable(id)) {
+                continue;
+            }
+            if let Some(still) = Still::new(&w.window) {
+                self.covers.insert(wid, Cover { _still: still, n: 0, waiting: 0 });
+            }
+        }
+    }
+
+    /// Takes each still away once the tab list and the page beneath have drawn in their new width.
+    fn uncover_when_drawn(&mut self) {
+        let side = self.side();
+        for (wid, c) in &mut self.covers {
+            self.next_cover += 1;
+            (c.n, c.waiting) = (self.next_cover, 0);
+            let n = c.n;
+            if let Some(w) = self.wins.get(wid) {
+                let f = w.window.scale_factor();
+                let page = w.shown.and_then(|id| self.live.get(&id));
+                let bar = (&w.bar, bar_rect(w, side), format!("{{\"cmd\":\"drawn\",\"n\":{n}}}"));
+                let page = page.map(|wv| (wv, content_rect(w, side), format!("{{\"drawn\":{n}}}")));
+                for (wv, rect, message) in std::iter::once(bar).chain(page) {
+                    let width = rect.size.to_physical::<u32>(f).width;
+                    if wv.evaluate_script(&format!("({DRAWN_JS})({width}, '{message}')")).is_ok() {
+                        c.waiting += 1;
+                    }
+                }
+            }
+            let p = self.sh.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(COVER_AT_MOST);
+                let _ = p.send_event(Ev::Yt(YtEv::Uncover(n)));
+            });
+        }
+    }
+
+    /// The tab list or the page beneath the still with this number has drawn.
+    pub fn drawn(&mut self, n: u64) {
+        self.covers.retain(|_, c| {
+            if c.n == n {
+                c.waiting = c.waiting.saturating_sub(1);
+            }
+            c.n != n || c.waiting > 0
+        });
     }
 
     pub fn layout(&self, wid: WindowId) {
@@ -1023,6 +1097,7 @@ impl Yt {
                 }
             }
             YtEv::Checked(id, n) => self.checked(id, n),
+            YtEv::Uncover(n) => self.covers.retain(|_, c| c.n != n),
             YtEv::Rebuild(id) => self.rebuild(id),
             YtEv::Failed(id, kind) => {
                 crate::note(&self.sh.dir, &format!("tab {id}: page process failed, kind {}", kind.0));

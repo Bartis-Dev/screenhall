@@ -9,6 +9,7 @@ mod instance;
 mod model;
 mod news;
 mod shortcut;
+mod still;
 mod update;
 mod youtube;
 mod yt_model;
@@ -148,6 +149,8 @@ struct PageMsg {
     nav: Option<String>,
     /// The page drew the frame the YouTube watchdog asked for.
     frame: Option<u64>,
+    /// The page drew in its new width (drawn.js).
+    drawn: Option<u64>,
     media: Option<Media>,
     pip: Option<String>,
 }
@@ -1264,6 +1267,9 @@ impl App {
                 let key = msg.key.filter(|_| self.on_screen(src));
                 if let Some(cmd) = msg.pip {
                     self.pip_cmd(target, src, &cmd);
+                }
+                if let Some(n) = msg.drawn {
+                    self.yt.drawn(n);
                 }
                 match src {
                     Src::Tab(id) => self.yt.page(target, id, key, msg.nav, msg.frame),
