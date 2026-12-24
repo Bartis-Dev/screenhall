@@ -84,6 +84,8 @@ enum BarCmd {
     Paste,
     /// Shows a tab's name over the page beside the tab list, or hides it.
     Tip { tip: Option<Tip> },
+    /// The mouse left the tab list while a name with a close button shows.
+    Leave,
     Settings,
     Back,
     Forward,
@@ -847,7 +849,7 @@ impl Yt {
         }
     }
 
-    /// The mouse left the tab: a tooltip with a close button stays a moment, to be reached.
+    /// The mouse left the list: the page keeps a tooltip with a close button while the mouse heads for it.
     fn leave_tip(&self) {
         if let Some(wv) = self.tipped.and_then(|(id, _)| self.live.get(&id)) {
             let _ = wv.evaluate_script(&format!("({})(false)", TIP_OUT_JS.trim_end()));
@@ -905,7 +907,8 @@ impl Yt {
                 self.hide_tip();
                 self.show_tip(wid, tip);
             }
-            BarCmd::Tip { tip: None } => self.leave_tip(),
+            BarCmd::Tip { tip: None } => self.hide_tip(),
+            BarCmd::Leave => self.leave_tip(),
             BarCmd::Settings => {
                 let _ = self.sh.proxy.send_event(Ev::Dock("settings:youtube".into()));
             }

@@ -1,9 +1,9 @@
 // The tooltip of the YouTube tab list, drawn in the page next to the tab list: the list is a WebView of its
 // own and cannot draw past its edge. Called with { text, y, dpr, right, close }, or with null to hide
-// it, or with false when the mouse left the tab.
+// it, or with false when the mouse left the list.
 // y: the tab's centre in the list, dpr: the list's devicePixelRatio, right: the list is at the right,
-// close: with a button that closes the tab, for the collapsed list. Such a tooltip stays for a moment
-// after the mouse left the tab, and as long as the mouse is on it.
+// close: with a button that closes the tab, for the collapsed list. Such a tooltip stays while the
+// mouse is on it or heads for it, as in yt_bar.html.
 (tip) => {
   const ID = "screenhall-tip";
   const old = document.getElementById(ID);
@@ -34,13 +34,29 @@
 
   function closable() {
     const set = (el, style) => { for (const [name, value] of Object.entries(style)) el.style.setProperty(name, value, "important"); };
-    let timer = 0, over = false;
-    host.leave = () => {
-      clearTimeout(timer);
-      if (!over) timer = setTimeout(() => host.remove(), 400);
+    // from: where the mouse last was on the tooltip or headed for it. Judged once it left the list.
+    let timer = 0, over = false, left = false, from = null;
+    const wait = () => { clearTimeout(timer); timer = setTimeout(() => host.remove(), 100); };
+    host.leave = () => { left = true; if (!over) wait(); };
+    host.onpointerenter = () => { over = left = true; clearTimeout(timer); };
+    host.onpointerleave = () => { over = false; wait(); };
+    // Within the triangle from the last place to the tooltip's near edge.
+    const heads = (p) => {
+      const r = host.getBoundingClientRect(), edge = tip.right ? r.right : r.left;
+      const part = (p.x - from.x) / (edge - from.x), slack = 6 * k;
+      return part > 0 && (tip.right ? from.x > edge : from.x < edge)
+        && p.y >= from.y + (r.top - slack - from.y) * part && p.y <= from.y + (r.bottom + slack - from.y) * part;
     };
-    host.onpointerenter = () => { over = true; clearTimeout(timer); };
-    host.onpointerleave = () => { over = false; host.leave(); };
+    addEventListener("pointermove", function move(e) {
+      if (!host.isConnected) return removeEventListener("pointermove", move, true);
+      if (!left) return;
+      const p = { x: e.clientX, y: e.clientY };
+      if (over || !from) { from = p; return; }
+      if (Math.hypot(p.x - from.x, p.y - from.y) < 3 * k) return; // too short to tell; the timer runs
+      if (!heads(p)) return host.remove();
+      from = p;
+      wait();
+    }, true);
     // The page below must not notice the mouse, nor take the click for one of its own.
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"])
       host.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); });
