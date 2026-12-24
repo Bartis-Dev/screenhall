@@ -88,6 +88,10 @@ struct Tip {
     text: String,
     y: f64,
     dpr: f64,
+    /// The tab it names.
+    id: u64,
+    /// With a button that closes that tab.
+    close: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,8 +141,8 @@ pub struct Yt {
     /// miss builds the page anew (the first one only hides and shows it again).
     checks: HashMap<u64, (u64, bool)>,
     next_check: u64,
-    /// The tab whose page shows a tooltip of the tab list.
-    tipped: Option<u64>,
+    /// The tab whose page shows a tooltip of the tab list, and the tab its close button closes.
+    tipped: Option<(u64, Option<u64>)>,
 }
 
 /// `sidebar`: width of the tab list on the left (Settings::sidebar).
@@ -788,14 +792,21 @@ impl Yt {
             let _ = w.bar.evaluate_script("tipInside()");
             return;
         };
-        let data = serde_json::json!({ "text": tip.text, "y": tip.y, "dpr": tip.dpr, "right": self.side().1 });
+        let data = serde_json::json!({ "text": tip.text, "y": tip.y, "dpr": tip.dpr, "right": self.side().1, "close": tip.close });
         let _ = wv.evaluate_script(&format!("({})({data})", TIP_OUT_JS.trim_end()));
-        self.tipped = Some(id);
+        self.tipped = Some((id, tip.close.then_some(tip.id)));
     }
 
     fn hide_tip(&mut self) {
-        if let Some(wv) = self.tipped.take().and_then(|id| self.live.get(&id)) {
+        if let Some(wv) = self.tipped.take().and_then(|(id, _)| self.live.get(&id)) {
             let _ = wv.evaluate_script(&format!("({})(null)", TIP_OUT_JS.trim_end()));
+        }
+    }
+
+    /// The mouse left the tab: a tooltip with a close button stays a moment, to be reached.
+    fn leave_tip(&self) {
+        if let Some(wv) = self.tipped.and_then(|(id, _)| self.live.get(&id)) {
+            let _ = wv.evaluate_script(&format!("({})(false)", TIP_OUT_JS.trim_end()));
         }
     }
 
@@ -843,12 +854,11 @@ impl Yt {
                     let _ = self.wins[&wid].bar.evaluate_script("toast('No YouTube link in the clipboard')");
                 }
             },
-            BarCmd::Tip { tip } => {
+            BarCmd::Tip { tip: Some(tip) } => {
                 self.hide_tip();
-                if let Some(tip) = tip {
-                    self.show_tip(wid, tip);
-                }
+                self.show_tip(wid, tip);
             }
+            BarCmd::Tip { tip: None } => self.leave_tip(),
             BarCmd::Settings => {
                 let _ = self.sh.proxy.send_event(Ev::Dock("settings:youtube".into()));
             }
@@ -968,8 +978,17 @@ impl Yt {
             self.wins.get_mut(&wid).unwrap().tabs.list[i].url = url;
             self.render_bar(wid); // the thumbnail follows the URL
         }
-        if let Some(k) = key {
-            self.key(target, wid, &k);
+        match key.as_deref() {
+            // The page only says that the button was pressed; which tab it closes is known here.
+            Some("tip-close") => {
+                let tab = self.tipped.filter(|t| t.0 == id).and_then(|t| t.1);
+                self.hide_tip();
+                if let Some((wid, i)) = tab.and_then(|t| self.find(t)) {
+                    self.close_tab(wid, i);
+                }
+            }
+            Some(k) => self.key(target, wid, k),
+            None => {}
         }
     }
 
