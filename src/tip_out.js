@@ -1,9 +1,14 @@
 // The tooltip of a YouTube tab, drawn in the page next to the tab list: the list is a WebView of its
-// own and cannot draw past its edge. Called with { text, y, dpr, right }, or with null to hide it.
-// y: the tab's centre in the list, dpr: the list's devicePixelRatio, right: the list is at the right.
+// own and cannot draw past its edge. Called with { text, y, dpr, right, close }, or with null to hide
+// it, or with false when the mouse left the tab.
+// y: the tab's centre in the list, dpr: the list's devicePixelRatio, right: the list is at the right,
+// close: with a button that closes the tab, for the collapsed list. Such a tooltip stays for a moment
+// after the mouse left the tab, and as long as the mouse is on it.
 (tip) => {
   const ID = "screenhall-tip";
-  document.getElementById(ID)?.remove();
+  const old = document.getElementById(ID);
+  if (tip === false && old?.leave) return old.leave();
+  old?.remove();
   if (!tip) return;
   const host = document.createElement("div");
   host.id = ID;
@@ -21,8 +26,45 @@
   };
   for (const [name, value] of Object.entries(style)) host.style.setProperty(name, value, "important");
   host.textContent = tip.text;
+  if (tip.close) closable();
   document.documentElement.append(host);
   const height = host.getBoundingClientRect().height;
   const top = Math.max(4, Math.min(tip.y * k - height / 2, innerHeight - height - 4));
   host.style.setProperty("top", top / k + "px", "important");
+
+  function closable() {
+    const set = (el, style) => { for (const [name, value] of Object.entries(style)) el.style.setProperty(name, value, "important"); };
+    let timer = 0, over = false;
+    host.leave = () => {
+      clearTimeout(timer);
+      if (!over) timer = setTimeout(() => host.remove(), 400);
+    };
+    host.onpointerenter = () => { over = true; clearTimeout(timer); };
+    host.onpointerleave = () => { over = false; host.leave(); };
+    // The page below must not notice the mouse, nor take the click for one of its own.
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"])
+      host.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); });
+    set(host, { display: "flex", "align-items": "center", gap: "8px", padding: "4px 4px 4px 11px", "pointer-events": "auto", cursor: "default", "user-select": "none" });
+
+    // Built by hand: YouTube's trusted types forbid innerHTML.
+    const button = document.createElement("div");
+    set(button, {
+      all: "initial", flex: "none", display: "flex", "align-items": "center", "justify-content": "center",
+      width: "28px", height: "28px", "border-radius": "6px", color: "#f4f4f5", cursor: "pointer",
+    });
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    path.setAttribute("d", "M6 6l12 12M18 6L6 18");
+    set(svg, { width: "14px", height: "14px", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" });
+    svg.append(path);
+    button.append(svg);
+    button.onpointerenter = () => set(button, { background: "rgba(255, 255, 255, .16)" });
+    button.onpointerleave = () => set(button, { background: "transparent" });
+    button.onclick = () => {
+      host.remove();
+      window.ipc.postMessage(JSON.stringify({ key: "tip-close" }));
+    };
+    host.append(button);
+  }
 }

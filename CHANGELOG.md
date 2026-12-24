@@ -9,6 +9,7 @@ fail when the version in `Cargo.toml` has no section.
 - New users pick their services at the first start
 - Bug fixes
 - After an update, a bigger card lists what is new, also from versions you skipped
+- YouTube: close tabs in the collapsed list, with the X beside a tab's name
 
 ## 0.1.12
 - A new app icon: three screens of coloured glass

@@ -245,11 +245,12 @@
     return el;
   }
 
-  // A tab's name shows beside the list, over the page: there it has room.
+  // A tab's name shows beside the list, over the page: there it has room. Collapsed, the button that
+  // closes the tab is there too, out of the way of the clicks that select a tab.
   let tipOut = false;
   window.tipOutside = (el) => {
     const tab = !!el?.classList.contains("tab");
-    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio } });
+    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: document.documentElement.classList.contains("collapsed") ? +el.dataset.id : null } });
     else if (tipOut) send({ cmd: "tip", tip: null });
     return tipOut = tab;
   };
