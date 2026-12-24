@@ -46,6 +46,7 @@ const PAGE_JS: &str = include_str!("page.js");
 const MEDIA_JS: &str = include_str!("media.js");
 const DOCK_HTML: &str = include_str!("dock.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
+const ONBOARDING_HTML: &str = include_str!("onboarding.html");
 const THEME_CSS: &str = include_str!("theme.css");
 const TIP_JS: &str = include_str!("tip.js");
 
@@ -1607,7 +1608,8 @@ mod tests {
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
-        for html in [super::DOCK_HTML, super::SETTINGS_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
+        assert!(super::ONBOARDING_HTML.contains("/*SERVICES*/ []"));
+        for html in [super::DOCK_HTML, super::SETTINGS_HTML, super::ONBOARDING_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
             assert!(super::themed(html).contains("--accent: #7c8cff"), "a page without the THEME marker");
         }
     }

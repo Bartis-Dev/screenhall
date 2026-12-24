@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome</title>
+<!--THEME-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); user-select: none; }
+  body { height: 100vh; overflow: hidden; display: grid; grid-template-rows: 1fr auto; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  /* The dock, where the real one sits. */
+  #dock { position: fixed; z-index: 2; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; min-height: 82px; min-width: 82px; max-width: calc(100vw - 24px); padding: 14px; background: rgba(39,39,42,.95); border: 1px solid var(--line); border-radius: 24px; transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .2s; }
+  #dock.away { transform: translate(-50%, -110px); opacity: 0; }
+  #dock .icon { flex: 0 1 52px; min-width: 20px; aspect-ratio: 1; animation: in .2s cubic-bezier(.2,.8,.2,1); }
+  #dock .slot { flex: 0 0 52px; height: 52px; border-radius: 23%; border: 1px dashed var(--hover); }
+  @keyframes in { from { transform: scale(.4); opacity: 0; } }
+  #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px; background: rgba(255,255,255,.85); box-shadow: 0 0 9px rgba(255,255,255,.5); }
+  #zone { position: fixed; z-index: 1; top: 0; left: 50%; width: 360px; height: 34px; margin-left: -180px; }
+  .icon { display: grid; place-items: center; border-radius: 23%; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+  .icon img { width: 100%; height: 100%; object-fit: cover; }
+  .icon img.glyph { padding: 19%; object-fit: contain; }
+  main { overflow-y: auto; padding: 118px 32px 16px; display: grid; align-content: safe center; justify-items: center; }
+  h1 { font-size: 26px; line-height: 1.25; font-weight: 600; text-align: center; text-wrap: balance; }
+  p { color: var(--text-dim); text-align: center; margin-top: 6px; text-wrap: balance; }
+  #grid { margin-top: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
+  #grid button { position: relative; display: grid; justify-items: center; gap: 8px; padding: 12px 6px 10px; background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--text-dim); font-size: 13px; line-height: 1.3; transition: background var(--ease), color var(--ease), border-color var(--ease); }
+  #grid .icon { width: 48px; height: 48px; }
+  #grid button:hover { background: var(--surface); color: var(--text); }
+  #grid button[aria-pressed="true"] { background: var(--surface); border-color: var(--accent); color: var(--text); }
+  #grid .tick { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: none; place-items: center; }
+  #grid [aria-pressed="true"] .tick { display: grid; }
+  .tick svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  footer { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 14px 32px 22px; border-top: 1px solid var(--border); }
+  .main { min-width: 160px; border: 0; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); font-weight: 600; padding: 10px 22px; }
+  .main:hover { background: var(--accent-hover); }
+  .main:disabled { opacity: .4; cursor: default; }
+  .quiet { border: 0; background: none; color: var(--text-dim); border-radius: var(--radius-sm); padding: 10px 14px; }
+  .quiet:hover { background: var(--surface); color: var(--text); }
+  #try p { font-size: 15px; }
+  #try { max-width: 480px; }
+  #how.done { color: var(--accent); }
+  #pick { width: min(100%, 940px); }
+  @media (prefers-reduced-motion: reduce) { #dock, #dock .icon { transition: none; animation: none; } }
+</style>
+</head>
+<body>
+<div id="bar" hidden></div><div id="zone" hidden></div>
+<div id="dock" aria-label="Your dock"></div>
+<main>
+  <section id="pick">
+    <h1>What do you watch and listen to?</h1>
+    <p>Pick your services. They go into your dock in the order you click them.</p>
+    <div id="grid"></div>
+  </section>
+  <div id="try" hidden>
+    <h1>Your dock hides up here</h1>
+    <p id="how">Rest the mouse on the light bar at the top to open it.</p>
+    <p>Sign in to each service once. Screenhall keeps you signed in.</p>
+  </div>
+</main>
+<footer>
+  <button class="quiet" id="left">Skip</button>
+  <button class="main" id="next" disabled>Continue</button>
+</footer>
+<script>
+  const services = /*SERVICES*/ [];
+  const $ = (id) => document.getElementById(id);
+  const send = (picked) => window.ipc.postMessage(JSON.stringify({ cmd: "done", services: picked }));
+  const picked = []; // ids in the order they were clicked, which is their order in the dock
+  let step = 1, timer = 0;
+
+  function icon(s) {
+    const el = document.createElement("span");
+    el.className = "icon";
+    el.dataset.id = s.id;
+    el.style.background = s.tile;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = s.icon;
+    if (s.glyph) img.className = "glyph";
+    el.append(img);
+    return el;
+  }
+
+  function draw() {
+    const dock = $("dock");
+    [...dock.children].forEach((el) => { if (!picked.includes(el.dataset.id)) el.remove(); });
+    picked.forEach((id) => { if (!dock.querySelector(`[data-id="${id}"]`)) dock.append(icon(services.find((s) => s.id === id))); });
+    if (!picked.length) dock.append(Object.assign(document.createElement("span"), { className: "slot" }));
+    $("next").disabled = !picked.length;
+    $("next").textContent = step === 2 ? "Open " + services.find((s) => s.id === picked[0]).name : "Continue";
+  }
+
+  function show(n) {
+    step = n;
+    clearTimeout(timer);
+    $("pick").hidden = n === 2;
+    $("try").hidden = $("bar").hidden = $("zone").hidden = n === 1;
+    $("dock").classList.toggle("away", n === 2);
+    $("left").textContent = n === 2 ? "Back" : "Skip";
+    $("how").textContent = "Rest the mouse on the light bar at the top to open it.";
+    $("how").classList.remove("done");
+    draw();
+    $("next").focus();
+  }
+
+  services.forEach((s) => {
+    const b = document.createElement("button");
+    b.dataset.id = s.id;
+    b.setAttribute("aria-pressed", "false");
+    const tick = document.createElement("span");
+    tick.className = "tick";
+    tick.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>';
+    b.append(icon(s), s.name, tick);
+    b.onclick = () => {
+      const at = picked.indexOf(s.id);
+      at < 0 ? picked.push(s.id) : picked.splice(at, 1);
+      b.setAttribute("aria-pressed", String(at < 0));
+      draw();
+    };
+    $("grid").append(b);
+  });
+
+  $("next").onclick = () => (step === 1 ? show(2) : send(picked));
+  $("left").onclick = () => (step === 1 ? send([]) : show(1));
+  // The same waits as the real dock: DWELL and LINGER in model.rs.
+  const open = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      $("dock").classList.remove("away");
+      $("how").textContent = "That's it. Click an icon there to switch.";
+      $("how").classList.add("done");
+    }, 150);
+  };
+  const close = () => {
+    clearTimeout(timer);
+    if (step === 2) timer = setTimeout(() => $("dock").classList.add("away"), 350);
+  };
+  $("zone").onmouseenter = open;
+  $("zone").onmouseleave = close;
+  $("dock").onmouseenter = () => clearTimeout(timer);
+  $("dock").onmouseleave = close;
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  draw();
+</script>
+</body>
+</html>
