@@ -5,6 +5,9 @@ in the user's words: one line per new function. Small repairs and speed-ups toge
 "Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
 fail when the version in `Cargo.toml` has no section.
 
+## 0.1.13
+- New users pick their services at the first start
+
 ## 0.1.12
 - A new app icon: three screens of coloured glass
 

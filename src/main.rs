@@ -89,6 +89,8 @@ enum Overlay {
 enum Page {
     Service(usize),
     Settings,
+    /// Picking services at the first start. It ends with its "done" message, not through the dock.
+    Onboarding,
 }
 
 /// A page that can play something.
@@ -114,6 +116,8 @@ enum Ev {
     DockSettled,
     Page(Src, String),
     Settings(String),
+    /// From the onboarding: the picked services.
+    Onboarding(String),
     /// Something the settings page shows changed elsewhere.
     SettingsChanged,
     Mini(String),
@@ -171,6 +175,13 @@ enum SettingsCmd {
     Update,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+enum OnboardingCmd {
+    /// Empty for "Skip".
+    Done { services: Vec<String> },
+}
+
 /// What every part of the app needs to create WebViews.
 struct Shared {
     ctx: RefCell<WebContext>,
@@ -203,6 +214,7 @@ struct App {
     views: Vec<Option<WebView>>,
     yt: Yt,
     settings_view: Option<WebView>,
+    onboarding_view: Option<WebView>,
     update: Option<update::Dialog>,
     page: Option<Page>,
     /// Hidden services that still play.
@@ -441,6 +453,7 @@ impl App {
             handle: Handle::new(Instant::now()),
             views: SERVICES.iter().map(|_| None).collect(),
             settings_view: None,
+            onboarding_view: None,
             update: None,
             page: None,
             awake: HashSet::new(),
@@ -548,6 +561,7 @@ impl App {
             match self.page {
                 Some(Page::Service(i)) => self.leave(target, i),
                 Some(Page::Settings) => self.settings_view = None,
+                Some(Page::Onboarding) => self.onboarding_view = None,
                 None => {}
             }
         }
@@ -895,7 +909,7 @@ impl App {
                     let _ = wv.set_bounds(fill(&self.window));
                 }
             }
-            if let Some(wv) = &self.settings_view {
+            for wv in [&self.settings_view, &self.onboarding_view].into_iter().flatten() {
                 let _ = wv.set_bounds(fill(&self.window));
             }
         } else if let Some(p) = self.pip.as_ref().filter(|p| p.window.id() == id) {
@@ -930,6 +944,10 @@ impl App {
     fn mouse(&mut self) {
         if let Some(pip) = &mut self.pip {
             pip.settle(self.media.get(&pip.src).map_or(0.0, |m| m.aspect));
+        }
+        // The onboarding shows a dock of its own.
+        if self.page == Some(Page::Onboarding) {
+            return;
         }
         let mut p = POINT::default();
         if self.window.is_minimized() || unsafe { GetCursorPos(&mut p) }.is_err() {
@@ -1054,6 +1072,26 @@ impl App {
         click_through(&self.dock_window, self.overlay != Overlay::Open);
         let flags = SWP_NOACTIVATE | SWP_NOZORDER | show;
         let _ = unsafe { SetWindowPos(HWND(self.dock_window.hwnd() as _), None, origin.x + x, origin.y + y, w, h, flags) };
+    }
+
+    /// The first start: the user picks the services for the dock.
+    fn open_onboarding(&mut self) {
+        let p = self.sh.proxy.clone();
+        let services = script_json(&describe(0..SERVICES.len()));
+        let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
+            .with_additional_browser_args(&self.sh.args)
+            .with_html(themed(ONBOARDING_HTML).replace("/*SERVICES*/ []", &services))
+            .with_background_color(BG)
+            .with_bounds(fill(&self.window))
+            .with_ipc_handler(move |req| {
+                let _ = p.send_event(Ev::Onboarding(req.body().clone()));
+            })
+            .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+            .build_as_child(&*self.window)
+            .expect("create onboarding page");
+        let _ = wv.focus();
+        self.onboarding_view = Some(wv);
+        self.page = Some(Page::Onboarding);
     }
 
     /// Opens the settings page. `tab`: the service whose settings to show.
@@ -1282,6 +1320,17 @@ impl App {
                     self.settings_cmd(target, cmd);
                 }
             }
+            // A second click may arrive after the page has gone.
+            Ev::Onboarding(body) if self.page == Some(Page::Onboarding) => {
+                if let Ok(OnboardingCmd::Done { services }) = serde_json::from_str(&body) {
+                    let mut settings = self.sh.settings.borrow().clone();
+                    settings.pick(&services);
+                    self.change_settings(settings);
+                    let first = self.last_page();
+                    self.go(target, first);
+                }
+            }
+            Ev::Onboarding(_) => {}
             Ev::SettingsChanged => self.render_settings(None),
             Ev::UpdateStatus(msg) => {
                 if let Some(wv) = &self.settings_view {
@@ -1391,6 +1440,7 @@ impl App {
             Some(Page::Service(i)) if i == model::youtube() => self.yt.shown().and_then(|id| self.yt.view(id)),
             Some(Page::Service(i)) => self.views[i].as_ref(),
             Some(Page::Settings) => self.settings_view.as_ref(),
+            Some(Page::Onboarding) => self.onboarding_view.as_ref(),
             None => None,
         };
         if let Some(wv) = view {
@@ -1540,11 +1590,13 @@ fn main() {
         settings: RefCell::new(settings),
     });
     let mut app = App::new(&event_loop, shared);
+    let first = model::first_start(&app.sh.dir, &app.session);
     match app.last_page() {
+        _ if first => app.open_onboarding(),
         Page::Settings => app.open_settings(&event_loop, None),
         page => app.go(&event_loop, page),
     }
-    if !news.is_empty() {
+    if !news.is_empty() && !first {
         app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &news));
     }
     let (dir, p) = (app.sh.dir.clone(), proxy.clone());

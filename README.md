@@ -13,8 +13,9 @@ tabs lacks:
   into a **mini player** with cover, title, controls and a timeline.
 - Starting something **pauses what played before**, and trailers on browse pages stay quiet.
 
-Netflix, Prime Video, Disney+, HBO Max, Crunchyroll, Twitch, YouTube and Spotify are in the dock
-from the start. Apple TV, Paramount+, WOW, RTL+, Joyn, DAZN, ARD Mediathek, ZDF, ARTE, Plex, Kick,
+The first start asks which services you use and puts them in the dock; skip it and you get
+Netflix, Prime Video, Disney+, HBO Max, Crunchyroll, Twitch, YouTube and Spotify. Apple TV,
+Paramount+, WOW, RTL+, Joyn, DAZN, ARD Mediathek, ZDF, ARTE, Plex, Kick,
 YouTube Music, SoundCloud, Apple Music, the live TV of waipu.tv, Zattoo, Pluto TV, MagentaTV and
 MagentaSport, and your own Jellyfin server can be switched on in the settings. Jellyfin asks for
 the server's address (like `http://192.168.1.5:8096`) when you first open it.
