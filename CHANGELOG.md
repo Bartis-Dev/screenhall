@@ -7,6 +7,7 @@ fail when the version in `Cargo.toml` has no section.
 
 ## 0.1.13
 - New users pick their services at the first start
+- Bug fixes
 
 ## 0.1.12
 - A new app icon: three screens of coloured glass

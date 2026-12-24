@@ -3,8 +3,11 @@
 // The file itself is the setting, so nothing is stored in settings.json.
 
 use std::path::PathBuf;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify,
+    SHGetKnownFolderPath, ShellLink,
+};
 use windows::core::{HSTRING, Interface};
 
 fn path(kind: &str) -> Option<PathBuf> {
@@ -46,6 +49,31 @@ fn write(lnk: &std::path::Path) -> windows::core::Result<()> {
         link.SetIconLocation(&exe_h, 0)?;
         link.SetDescription(&HSTRING::from("Streaming services in one app"))?;
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk.as_os_str()), true)
+    }
+}
+
+/// The user's desktop, wherever it was moved to (OneDrive, for example).
+fn desktop() -> Option<PathBuf> {
+    unsafe {
+        let dir = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
+        let path = dir.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(dir.0 as *const _));
+        path
+    }
+}
+
+/// Windows keeps the icon of an exe by its path, so after an update the taskbar and the desktop
+/// can go on showing the old one. This makes them read it again.
+pub fn refresh_icons() {
+    let pinned = std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Screenhall.lnk"));
+    let links = [path("startmenu"), pinned, desktop().map(|d| d.join("Screenhall.lnk"))];
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        for item in std::env::current_exe().ok().into_iter().chain(links.into_iter().flatten()).filter(|p| p.exists()) {
+            let item = HSTRING::from(item.as_os_str());
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(item.as_ptr() as *const _), None);
+        }
     }
 }
 
