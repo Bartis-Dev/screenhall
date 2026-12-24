@@ -5,6 +5,9 @@ in the user's words: one line per new function. Small repairs and speed-ups toge
 "Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
 fail when the version in `Cargo.toml` has no section.
 
+## 0.1.13
+- YouTube: the clock above the tab list brings back closed tabs, as does Ctrl+Shift+T
+
 ## 0.1.12
 - A new app icon: three screens of coloured glass
 

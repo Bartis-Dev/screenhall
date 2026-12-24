@@ -219,11 +219,11 @@
         pills("side", "Side of the tab list", [["left", "Left"], ["right", "Right"]], y.right ? "right" : "left", (v) => set(y, "right")(v === "right"))))),
       section("Recently closed windows",
         state.closed.length
-          ? card(...state.closed.map((titles, i) => h("div.row", {},
+          ? card(...state.closed.map(([i, titles]) => h("div.row", {},
               h("div.what", {}, h("div", {}, titles[0] || "Empty window"), h("span", {}, titles.length === 1 ? "1 tab" : `${titles.length} tabs`)),
               button("reopen" + i, "Reopen", () => send({ cmd: "reopen", i })))))
           : card(h("div.empty", {}, "No closed windows yet. Drag a tab out of the list to give it a window of its own.")),
-        h("p.note", {}, "Ctrl+Shift+T reopens the last one.")),
+        h("p.note", {}, "Ctrl+Shift+T reopens the last closed tab or window. Single tabs are under the clock at the top of the tab list.")),
     ];
   }
 

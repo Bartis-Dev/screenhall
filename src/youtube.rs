@@ -3,7 +3,7 @@
 //! TrySuspend kept hanging (events.log, 0.1.9). Restored and middle-clicked tabs are only created
 //! when first shown.
 
-use crate::yt_model::{self as model, HOME, MAX_CLOSED, Session, Tabs, WinSession};
+use crate::yt_model::{self as model, Closed, HOME, Session, Tab, Tabs, WinSession};
 use crate::{BG, Ev, Shared, Src, Target, logical_size, on_screen, open_external};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -72,6 +72,8 @@ enum BarCmd {
     Move { from: usize, to: usize },
     Detach { i: usize, x: f64, y: f64 },
     New,
+    /// Opens a closed tab or window again.
+    Reopen { i: usize },
     Paste,
     /// Shows a tab's name over the page beside the tab list, or hides it.
     Tip { tip: Option<Tip> },
@@ -108,12 +110,6 @@ struct Win {
     last: std::cell::Cell<Option<[f64; 4]>>,
 }
 
-struct Closed {
-    saved: WinSession,
-    /// None for windows closed in an earlier run.
-    at: Option<Instant>,
-}
-
 pub struct Yt {
     sh: Rc<Shared>,
     main: Rc<Window>,
@@ -125,6 +121,7 @@ pub struct Yt {
     wins: HashMap<WindowId, Win>,
     /// Order of the windows besides the host, for the session file.
     order: Vec<WindowId>,
+    /// Closed tabs and windows, newest first.
     closed: Vec<Closed>,
     live: HashMap<u64, WebView>,
     /// Hidden running tabs, polled for their position.
@@ -188,7 +185,7 @@ impl Yt {
             saved: Some((s.host, s.windows)),
             wins: HashMap::new(),
             order: Vec::new(),
-            closed: s.closed.into_iter().map(|saved| Closed { saved, at: None }).collect(),
+            closed: s.closed,
             live: HashMap::new(),
             awake: HashMap::new(),
             held: None,
@@ -602,11 +599,20 @@ impl Yt {
         }
         let (unshown, next) = (w.shown.is_none(), w.tabs.active);
         self.drop_tab(tab.id);
+        if let Some(c) = Closed::tab(tab, i) {
+            model::remember(&mut self.closed, c);
+        }
         if unshown {
             self.activate(wid, next);
-        } else {
-            self.render_bar(wid);
         }
+        self.closed_changed();
+    }
+
+    /// Saves the closed tabs and windows and shows them in every tab list and the settings.
+    fn closed_changed(&self) {
+        self.save();
+        self.wins.keys().for_each(|&wid| self.render_bar(wid));
+        let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
     }
 
     /// Closes a window besides the host with its tabs, like a browser, and remembers it for "reopen".
@@ -614,10 +620,8 @@ impl Yt {
         let Some(w) = self.wins.get(&wid).filter(|_| wid != self.host) else { return };
         let saved = w.tabs.to_saved(window_bounds(w));
         self.remove_window(wid);
-        self.closed.insert(0, Closed { saved, at: Some(Instant::now()) });
-        self.closed.truncate(MAX_CLOSED);
-        self.save();
-        let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+        model::remember(&mut self.closed, Closed::window(saved));
+        self.closed_changed();
     }
 
     /// Drops a window and its tabs without remembering it.
@@ -632,18 +636,31 @@ impl Yt {
 
     /// Needs the windows of the last session to be open already (`show`).
     pub fn reopen(&mut self, target: &Target, i: usize) {
-        if i < self.closed.len() {
-            let c = self.closed.remove(i);
-            let wid = self.new_window(target, Tabs::from_saved(&c.saved), c.saved.bounds, None);
-            self.wins[&wid].window.set_focus();
-            self.save();
-            let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
-        }
+        self.reopen_in(target, self.host, i);
     }
 
-    /// The tab titles of every closed window, for the settings page.
-    pub fn closed_titles(&self) -> Vec<Vec<&str>> {
-        self.closed.iter().map(|c| c.saved.tabs.iter().map(|t| if t.title.is_empty() { t.url.as_str() } else { t.title.as_str() }).collect()).collect()
+    /// A closed window opens as one again, a closed tab at its old place in window `wid`.
+    fn reopen_in(&mut self, target: &Target, wid: WindowId, i: usize) {
+        if i >= self.closed.len() {
+            return;
+        }
+        let c = self.closed.remove(i);
+        let mut tabs = Tabs::from_saved(&c.saved);
+        if let Some(at) = c.tab_at {
+            let Some(tab) = tabs.take(0) else { return };
+            let Some(w) = self.wins.get_mut(&wid) else { return };
+            let at = w.tabs.insert(tab, at);
+            self.activate(wid, at);
+        } else {
+            let wid = self.new_window(target, tabs, c.saved.bounds, None);
+            self.wins[&wid].window.set_focus();
+        }
+        self.closed_changed();
+    }
+
+    /// The closed windows for the settings page: place in the closed list and tab titles.
+    pub fn closed_windows(&self) -> Vec<(usize, Vec<&str>)> {
+        self.closed.iter().enumerate().filter(|(_, c)| c.tab_at.is_none()).map(|(i, c)| (i, c.saved.tabs.iter().map(name).collect())).collect()
     }
 
     /// A tab dragged out of the bar: onto another window's bar it joins that window,
@@ -731,14 +748,22 @@ impl Yt {
             .iter()
             .map(|t| {
                 let (sound, muted) = self.live.get(&t.id).map_or((false, false), audio);
-                let title = if t.title.is_empty() { &t.url } else { &t.title };
-                serde_json::json!({ "id": t.id, "title": title, "url": t.url, "sound": sound, "muted": muted })
+                serde_json::json!({ "id": t.id, "title": name(t), "url": t.url, "sound": sound, "muted": muted })
+            })
+            .collect();
+        // A closed window shows the tab that was selected in it.
+        let closed: Vec<_> = self
+            .closed
+            .iter()
+            .map(|c| {
+                let tab = c.saved.tabs.get(c.saved.active).or(c.saved.tabs.first());
+                serde_json::json!({ "title": tab.map(name), "url": tab.map(|t| &t.url), "tabs": c.saved.tabs.len(), "window": c.tab_at.is_none() })
             })
             .collect();
         let settings = &self.sh.settings.borrow().youtube;
         let shown = w.tabs.list.get(w.tabs.active).and_then(|t| self.live.get(&t.id));
         let (back, forward) = shown.map_or((false, false), crate::history);
-        let data = serde_json::json!({ "tabs": tabs, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width, "right": settings.right, "back": back, "forward": forward });
+        let data = serde_json::json!({ "tabs": tabs, "closed": closed, "active": w.tabs.active, "collapsed": settings.collapsed, "width": settings.width, "right": settings.right, "back": back, "forward": forward });
         let _ = w.bar.evaluate_script(&format!("render({data})"));
     }
 
@@ -750,7 +775,7 @@ impl Yt {
             "close" => self.close_tab(wid, active),
             "next" => self.activate(wid, (active + 1) % n),
             "prev" => self.activate(wid, (active + n - 1) % n),
-            "reopen" => self.reopen(target, 0),
+            "reopen" => self.reopen_in(target, wid, 0),
             // Ctrl+9 is always the last tab, as in browsers.
             k if k.starts_with("tab") => {
                 if let Ok(d) = k[3..].parse::<usize>() {
@@ -837,6 +862,7 @@ impl Yt {
             }
             BarCmd::Detach { i, x, y } => self.detach(target, wid, i, x, y),
             BarCmd::New => self.new_tab(wid, HOME),
+            BarCmd::Reopen { i } => self.reopen_in(target, wid, i),
             BarCmd::Paste => match clipboard_text().as_deref().and_then(model::youtube_link) {
                 Some(url) => self.new_tab(wid, &url),
                 None => {
@@ -942,7 +968,7 @@ impl Yt {
     /// Screenhall quits: windows closed right before it (taskbar "Close all windows") open again too.
     pub fn quit(&self) {
         if self.saved.is_none() {
-            let ages: Vec<Option<f64>> = self.closed.iter().map(|c| c.at.map(|t| t.elapsed().as_secs_f64())).collect();
+            let ages: Vec<Option<f64>> = self.closed.iter().map(|c| c.at.filter(|_| c.tab_at.is_none()).map(|t| t.elapsed().as_secs_f64())).collect();
             self.write_session(model::burst_len(&ages, BURST_GAP));
         }
     }
@@ -953,7 +979,7 @@ impl Yt {
         let session = Session {
             host: self.wins[&self.host].tabs.to_saved(None),
             windows: self.closed[..reopening].iter().rev().map(|c| c.saved.clone()).chain(open).collect(),
-            closed: self.closed[reopening..].iter().map(|c| c.saved.clone()).collect(),
+            closed: self.closed[reopening..].to_vec(),
         };
         let _ = crate::model::save_json(&self.sh.dir.join("youtube.json"), &session);
     }
@@ -1050,6 +1076,11 @@ impl Yt {
         running.into_iter().for_each(|id| self.poll(id));
         self.save();
     }
+}
+
+/// What a tab is called in lists: its title, or its address until it has one.
+fn name(t: &Tab) -> &str {
+    if t.title.is_empty() { &t.url } else { &t.title }
 }
 
 fn window_bounds(w: &Win) -> Option<[f64; 4]> {

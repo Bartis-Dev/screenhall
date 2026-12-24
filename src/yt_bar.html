@@ -85,6 +85,26 @@
   }
   .side .tab:not(:hover, .active) .close { display: none; }
   .side .sound + .close { margin-left: -6px; }
+  /* Recently closed: opens above the tabs, below the buttons. */
+  .side #past { margin-left: auto; }
+  #past[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+  #closed {
+    flex: 0 1 auto; max-height: 45%; overflow: hidden auto; display: flex; flex-direction: column; gap: 2px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--tab-border);
+  }
+  #closed[hidden], .collapsed #closed, .collapsed #past { display: none; }
+  #closed::-webkit-scrollbar { width: 4px; }
+  #closed::-webkit-scrollbar-thumb { background: #3f3f3f; border-radius: 2px; }
+  #closed h2 { margin: 2px 8px 4px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+  .past { flex: none; height: 36px; padding: 0 8px; gap: 8px; justify-content: flex-start; text-align: left; }
+  .past .thumb { opacity: .6; transition: opacity var(--ease); }
+  .past:hover .thumb, .past:focus-visible .thumb { opacity: 1; }
+  .past .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.5; }
+  .past .count { flex: none; font-size: 12px; }
+  @media (max-width: 190px) {
+    html:not(.collapsed) #nav { gap: 2px; }
+    html:not(.collapsed) #nav button { flex: 0 1 30px; min-width: 0; }
+  }
   .side #settings { align-self: flex-start; }
   .side #toast { left: 6px; right: 6px; top: auto; bottom: 6px; height: auto; padding: 8px 12px; line-height: 1.3; }
   .collapsed #nav { flex-direction: column; gap: 2px; }
@@ -121,7 +141,9 @@
   <button id="back" data-tip="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
   <button id="forward" data-tip="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
   <button id="reload" data-tip="Reload (F5, or right-click a tab)" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+  <button id="past" data-tip="Recently closed (Ctrl+Shift+T reopens the last one)" aria-label="Recently closed" aria-expanded="false" aria-controls="closed"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
   </div>
+  <div id="closed" role="group" aria-label="Recently closed" hidden></div>
   <div id="strip">
     <div id="tabs" role="tablist" aria-label="Tabs"></div>
     <button id="new" data-tip="New tab (Ctrl+T)&#10;Right click: open YouTube link from clipboard" aria-label="New tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -149,6 +171,7 @@
     document.getElementById("collapse").setAttribute("aria-expanded", !data.collapsed);
     document.getElementById("back").disabled = !data.back;
     document.getElementById("forward").disabled = !data.forward;
+    renderClosed(data.closed);
     const { scrollLeft, scrollTop } = tabsEl;
     // The rebuild must not take the keyboard focus away from the tab that had it.
     const focused = document.activeElement?.closest?.(".tab")?.dataset.id;
@@ -168,6 +191,61 @@
 
   let pending = null;
 
+  function thumbEl(url) {
+    const thumb = document.createElement("span");
+    thumb.className = "thumb";
+    const vid = videoId(url);
+    if (vid) thumb.style.backgroundImage = `url(https://i.ytimg.com/vi/${vid}/default.jpg)`;
+    else {
+      thumb.classList.add("logo");
+      thumb.style.backgroundImage = `url("${LOGO}")`;
+    }
+    return thumb;
+  }
+
+  const pastEl = document.getElementById("past");
+  const closedEl = document.getElementById("closed");
+  let closedShown = "[]"; // the closed tabs and windows as last drawn
+
+  function showClosed(on) {
+    closedEl.hidden = !on;
+    pastEl.setAttribute("aria-expanded", on);
+  }
+
+  function renderClosed(closed) {
+    const now = JSON.stringify(closed);
+    if (now === closedShown) return; // titles and sound redraw the bar all the time
+    closedShown = now;
+    pastEl.disabled = !closed.length;
+    if (!closed.length) showClosed(false);
+    const head = document.createElement("h2");
+    head.textContent = "Recently closed";
+    closedEl.replaceChildren(head, ...closed.map((c, i) => {
+      const el = document.createElement("button");
+      el.className = "past";
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = c.title || "Empty window";
+      el.append(thumbEl(c.url || ""), title);
+      el.dataset.tip = title.textContent;
+      if (c.window) {
+        const count = document.createElement("span");
+        count.className = "count";
+        count.textContent = c.tabs === 1 ? "Window" : `${c.tabs} tabs`;
+        el.append(count);
+        el.dataset.tip += c.tabs === 1 ? "\nWindow with 1 tab" : `\nWindow with ${c.tabs} tabs`;
+      }
+      el.onclick = () => {
+        showClosed(false);
+        // The tabs move up under the pointer: the second click of a double click must not hit one.
+        tabsEl.inert = true;
+        setTimeout(() => { tabsEl.inert = false; }, 400);
+        send({ cmd: "reopen", i });
+      };
+      return el;
+    }));
+  }
+
   function tabEl(t, i, isActive) {
     const el = document.createElement("div");
     el.className = "tab" + (isActive ? " active" : "");
@@ -176,14 +254,6 @@
     el.tabIndex = 0;
     el.dataset.id = t.id;
     el.dataset.tip = t.title;
-    const thumb = document.createElement("span");
-    thumb.className = "thumb";
-    const vid = videoId(t.url);
-    if (vid) thumb.style.backgroundImage = `url(https://i.ytimg.com/vi/${vid}/default.jpg)`;
-    else {
-      thumb.classList.add("logo");
-      thumb.style.backgroundImage = `url("${LOGO}")`;
-    }
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = t.title;
@@ -195,7 +265,7 @@
     close.tabIndex = -1;
     close.onpointerdown = (e) => e.stopPropagation();
     close.onclick = (e) => { e.stopPropagation(); send({ cmd: "close", i }); };
-    el.append(thumb, title);
+    el.append(thumbEl(t.url), title);
     if (t.sound || t.muted) {
       const sound = document.createElement("button");
       sound.className = "sound" + (t.muted ? " muted" : "");
@@ -245,10 +315,10 @@
     return el;
   }
 
-  // A tab's name shows beside the list, over the page: there it has room.
+  // The name of a tab, open or closed, shows beside the list, over the page: there it has room.
   let tipOut = false;
   window.tipOutside = (el) => {
-    const tab = !!el?.classList.contains("tab");
+    const tab = !!el?.matches(".tab, .past");
     if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio } });
     else if (tipOut) send({ cmd: "tip", tip: null });
     return tipOut = tab;
@@ -308,6 +378,13 @@
   };
 
   document.getElementById("collapse").onclick = () => send({ cmd: "collapse" });
+  pastEl.disabled = true;
+  pastEl.onclick = () => showClosed(closedEl.hidden);
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || closedEl.hidden) return;
+    if (closedEl.contains(document.activeElement)) pastEl.focus();
+    showClosed(false);
+  });
   document.getElementById("back").onclick = () => send({ cmd: "back" });
   document.getElementById("forward").onclick = () => send({ cmd: "forward" });
   document.getElementById("reload").onclick = () => send({ cmd: "reload" });

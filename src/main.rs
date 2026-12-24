@@ -1086,7 +1086,7 @@ impl App {
             "settings": &*self.sh.settings.borrow(),
             "services": describe(self.sh.settings.borrow().order.iter().filter_map(|id| model::index(id))),
             "qualities": yt_model::QUALITIES,
-            "closed": self.yt.closed_titles(),
+            "closed": self.yt.closed_windows(),
             "shell": { "startmenu": shortcut::exists("startmenu"), "autostart": shortcut::exists("autostart") },
             "gpu": self.gpu,
             "version": env!("CARGO_PKG_VERSION"),
