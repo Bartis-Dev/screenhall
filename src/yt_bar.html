@@ -250,7 +250,7 @@
   let tipOut = false;
   window.tipOutside = (el) => {
     const tab = !!el?.classList.contains("tab");
-    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, id: +el.dataset.id, close: document.documentElement.classList.contains("collapsed") } });
+    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: document.documentElement.classList.contains("collapsed") ? +el.dataset.id : null } });
     else if (tipOut) send({ cmd: "tip", tip: null });
     return tipOut = tab;
   };

@@ -88,10 +88,8 @@ struct Tip {
     text: String,
     y: f64,
     dpr: f64,
-    /// The tab it names.
-    id: u64,
-    /// With a button that closes that tab.
-    close: bool,
+    /// With a button that closes this tab.
+    close: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -792,9 +790,9 @@ impl Yt {
             let _ = w.bar.evaluate_script("tipInside()");
             return;
         };
-        let data = serde_json::json!({ "text": tip.text, "y": tip.y, "dpr": tip.dpr, "right": self.side().1, "close": tip.close });
+        let data = serde_json::json!({ "text": tip.text, "y": tip.y, "dpr": tip.dpr, "right": self.side().1, "close": tip.close.is_some() });
         let _ = wv.evaluate_script(&format!("({})({data})", TIP_OUT_JS.trim_end()));
-        self.tipped = Some((id, tip.close.then_some(tip.id)));
+        self.tipped = Some((id, tip.close));
     }
 
     fn hide_tip(&mut self) {
