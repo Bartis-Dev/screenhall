@@ -318,13 +318,57 @@
   // The name of a tab, open or closed, shows beside the list, over the page: there it has room.
   // Collapsed, the button that closes the tab is there too, out of the way of the clicks that
   // select a tab.
+  // The buttons' names join it there when the list is collapsed: 48 px cut them off.
   let tipOut = false;
   window.tipOutside = (el) => {
-    const tab = !!el?.matches(".tab, .past");
-    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: document.documentElement.classList.contains("collapsed") ? +el.dataset.id : null } });
+    const collapsed = document.documentElement.classList.contains("collapsed");
+    const out = !!el && (collapsed || el.matches(".tab, .past"));
+    clearTimeout(rest);
+    if (!el && held) { rest = setTimeout(() => { if (!hoversHeld()) drop(); }, REST); return tipOut = false; }
+    held = collapsed && el?.matches(".tab") ? el.dataset.id : null;
+    if (out) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: collapsed && el.matches(".tab") ? +el.dataset.id : null } });
     else if (tipOut) send({ cmd: "tip", tip: null });
-    return tipOut = tab;
+    return tipOut = out;
   };
+
+  // A name with the button that closes the tab stays only while the mouse is on the tab or heads for
+  // the name, that is, moves within the triangle from where it was to the name's near edge ("safe
+  // triangle"). Past the list's edge the page judges the same way (tip_out.js).
+  const REST = 100; // ms without getting closer
+  let held = null, rest = 0, from = null; // the named tab's id, and where the mouse last headed for the name
+  const heldTab = () => tabsEl.querySelector(`[data-id="${held}"]`);
+  const hoversHeld = () => !!heldTab()?.matches(":hover");
+  function drop() {
+    clearTimeout(rest);
+    held = null;
+    send({ cmd: "tip", tip: null });
+  }
+  function heads(p) {
+    const tab = heldTab();
+    if (!tab || !from) return false;
+    // The name starts 8 px past the list's edge, at the tab's height; 24: half a name of two lines.
+    const part = (p.x - from.x) / (innerWidth + 8 - from.x), y = centre(tab);
+    return part > 0 && p.y >= from.y + (y - 24 - from.y) * part && p.y <= from.y + (y + 24 - from.y) * part;
+  }
+  addEventListener("pointermove", (e) => {
+    const right = document.documentElement.classList.contains("right");
+    const p = { x: right ? innerWidth - e.clientX : e.clientX, y: e.clientY };
+    if (!held) { from = p; return; }
+    if (e.target.closest?.(".tab")?.dataset.id === held) { clearTimeout(rest); from = p; return; }
+    if (from && Math.hypot(p.x - from.x, p.y - from.y) < 3) return; // too short to tell; the timer runs
+    if (!heads(p)) return drop();
+    from = p;
+    clearTimeout(rest);
+    rest = setTimeout(drop, REST);
+  });
+  document.addEventListener("pointerleave", () => {
+    if (!held) return;
+    clearTimeout(rest);
+    held = null;
+    send({ cmd: "leave" });
+  });
+  addEventListener("pointerdown", () => { if (held) drop(); }, true);
+  addEventListener("blur", () => { if (held) drop(); });
 
   const outside = (e) => e.clientX < -DETACH_PX || e.clientX > innerWidth + DETACH_PX;
   // A tab's vertical centre in the list.
