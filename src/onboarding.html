@@ -18,7 +18,7 @@
   #dock .slot { flex: 0 0 52px; height: 52px; border-radius: 23%; border: 1px dashed var(--hover); }
   @keyframes in { from { transform: scale(.4); opacity: 0; } }
   #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px; background: rgba(255,255,255,.85); box-shadow: 0 0 9px rgba(255,255,255,.5); }
-  #zone { position: fixed; z-index: 1; top: 0; left: 50%; width: 360px; height: 34px; margin-left: -180px; }
+  #zone { position: fixed; z-index: 1; top: 0; left: 50%; width: 360px; height: 20px; margin-left: -180px; }
   .icon { display: grid; place-items: center; border-radius: 23%; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
   .icon img { width: 100%; height: 100%; object-fit: cover; }
   .icon img.glyph { padding: 19%; object-fit: contain; }
@@ -135,12 +135,12 @@
     if (e.detail > 1) return; // the button changes its meaning under the mouse, so a double click must not act twice
     step === 1 ? send([]) : show(1);
   };
-  // The same waits as the real dock: DWELL and LINGER in model.rs.
+  // The same waits as the real dock: DWELL and LINGER in model.rs. #zone is as deep as ZONE in main.rs.
   const open = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
       $("dock").classList.remove("away");
-      $("how").textContent = "That's it. Click an icon there to switch.";
+      $("how").textContent = "That's it. Later, click an icon there to switch.";
       $("how").classList.add("done");
     }, 150);
   };
@@ -153,6 +153,8 @@
   $("dock").onmouseenter = () => clearTimeout(timer);
   $("dock").onmouseleave = close;
   addEventListener("contextmenu", (e) => e.preventDefault());
+  // A held Enter or space must not press the next step's button as well.
+  addEventListener("keydown", (e) => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); });
   draw();
 </script>
 </body>

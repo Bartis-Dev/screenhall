@@ -1657,6 +1657,14 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_answers_parse() {
+        for (body, want) in [(r#"{"cmd":"done","services":["spotify"]}"#, &["spotify"][..]), (r#"{"cmd":"done","services":[]}"#, &[])] {
+            let super::OnboardingCmd::Done { services } = serde_json::from_str(body).unwrap();
+            assert_eq!(services, want);
+        }
+    }
+
+    #[test]
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
