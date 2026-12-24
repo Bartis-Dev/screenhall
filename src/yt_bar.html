@@ -315,8 +315,9 @@
     return el;
   }
 
-  // The name of a tab, open or closed, shows beside the list, over the page: there it has room. Collapsed, the button that
-  // closes the tab is there too, out of the way of the clicks that select a tab.
+  // The name of a tab, open or closed, shows beside the list, over the page: there it has room.
+  // Collapsed, the button that closes the tab is there too, out of the way of the clicks that
+  // select a tab.
   let tipOut = false;
   window.tipOutside = (el) => {
     const tab = !!el?.matches(".tab, .past");
