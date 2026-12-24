@@ -48,7 +48,7 @@
   const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
   const { from, versions } = /*INFO*/ {};
   const many = versions.length > 1;
-  $("sub").textContent = many ? `${versions.length} updates since ${from}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
+  $("sub").textContent = many ? `${versions.length} updates${from ? ` since ${from}` : ""}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
   // Older versions that only repaired something share one line at the end.
   const shown = versions.filter(([, lines], i) => !i || lines.some((text) => text !== "Bug fixes"));
   const fixes = versions.length - shown.length;

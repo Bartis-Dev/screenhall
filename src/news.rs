@@ -20,6 +20,8 @@ const WIDTH: f64 = 390.0;
 const MIN_HEIGHT: f64 = 120.0;
 const MAX_HEIGHT: f64 = 560.0;
 const DOCK_ROOM: f64 = 130.0;
+/// The first version that kept `last-version`.
+const FIRST_KEPT: &str = "0.1.11";
 
 /// The update that just happened.
 #[derive(Debug, PartialEq, Serialize)]
@@ -34,8 +36,8 @@ fn parts(version: &str) -> Vec<u64> {
     version.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
 
-/// Every version after `last` up to `current` with its lines, newest first; just `current` if `last`
-/// is not known.
+/// Every version after `last` up to `current` with its lines, newest first. If `last` is not
+/// known, it is older than `FIRST_KEPT`: what came with that one or later is new for sure.
 fn versions<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<(&'a str, Vec<&'a str>)> {
     let (last, current) = (last.map(parts), parts(current));
     let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -48,7 +50,7 @@ fn versions<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<(&
     }
     out.retain(|(version, lines)| {
         let v = parts(version);
-        !lines.is_empty() && last.as_ref().map_or(v == current, |l| v > *l && v <= current)
+        !lines.is_empty() && v <= current && last.as_ref().map_or(v == current || v >= parts(FIRST_KEPT), |l| v > *l)
     });
     out
 }
@@ -154,6 +156,7 @@ mod tests {
         assert_eq!(versions(LOG, Some("0.1.9"), "0.2.0"), [new.clone(), skipped]);
         assert_eq!(versions(LOG, Some("0.1.10"), "0.2.0"), [new.clone()]);
         assert_eq!(versions(LOG, None, "0.2.0"), [new]);
+        assert_eq!(versions(LOG, None, "0.3.0").len(), 2, "from before the version was kept");
         assert!(versions(LOG, Some("0.3.0"), "0.2.0").is_empty(), "nothing is new after going back");
     }
 
