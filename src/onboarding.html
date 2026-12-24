@@ -17,13 +17,7 @@
   #dock .icon { flex: 0 1 52px; min-width: 20px; aspect-ratio: 1; animation: in .2s cubic-bezier(.2,.8,.2,1); }
   #dock .slot { flex: 0 0 52px; height: 52px; border-radius: 23%; border: 1px dashed var(--hover); }
   @keyframes in { from { transform: scale(.4); opacity: 0; } }
-  #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px; background: rgba(255,255,255,.85); box-shadow: 0 0 9px rgba(255,255,255,.5); animation: glow 1.6s ease-in-out infinite; }
-  @keyframes glow { 50% { transform: scaleX(1.25); box-shadow: 0 0 6px 2px var(--accent), 0 0 26px 8px var(--accent); } }
-  /* Points at the bar until the user has opened the dock once. */
-  #arrow { position: fixed; top: 30px; left: 50%; width: 48px; height: 72px; margin-left: -24px; fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; animation: point 1.6s ease-in-out infinite; }
-  @keyframes point { 50% { transform: translateY(-9px); } }
-  .learned #arrow { display: none; }
-  .learned #bar { animation: none; }
+  #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px; background: rgba(255,255,255,.85); box-shadow: 0 0 9px rgba(255,255,255,.5);}
   #zone { position: fixed; z-index: 1; top: 0; left: 50%; width: 360px; height: 20px; margin-left: -180px; }
   .icon { display: grid; place-items: center; border-radius: 23%; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
   .icon img { width: 100%; height: 100%; object-fit: cover; }
@@ -48,17 +42,39 @@
   .main:disabled { opacity: .4; cursor: default; }
   .quiet { border: 0; background: none; color: var(--text-dim); border-radius: var(--radius-sm); padding: 10px 14px; }
   .quiet:hover { background: var(--surface); color: var(--text); }
+  /* Step 2: the bar is a lamp, the picked services stand in its light. A drawn mouse shows the way up until the user has opened the dock once. */
+  .two { --t: 3.6s; }
+  .two main { position: relative; z-index: 0; margin-top: 0; padding-top: 96px; }
+  .two:not(.learned) #bar { animation: flare var(--t) ease-in-out infinite; }
+  @keyframes flare { 0%, 40%, 88%, 100% { transform: none; box-shadow: 0 0 9px rgba(255,255,255,.5); } 52%, 76% { transform: scaleX(1.3); box-shadow: 0 0 10px 2px #fff, 0 0 34px 10px var(--accent); } }
+  #beam { position: fixed; z-index: 0; top: 11px; left: 50%; width: min(820px, 96vw); height: 66vh; transform: translateX(-50%); pointer-events: none; transition: opacity .5s; }
+  #beam::before { content: ""; position: absolute; inset: 0; clip-path: polygon(44.5% 0, 55.5% 0, 100% 100%, 0 100%); background: linear-gradient(rgba(226,230,255,.55), rgba(170,180,255,.24) 25%, rgba(140,153,255,.13) 55%, rgba(124,140,255,.05) 80%, transparent); filter: blur(7px); }
+  .learned #beam { opacity: .45; }
+  #hand { position: fixed; z-index: 3; top: 9px; left: calc(50% - 3px); width: 26px; height: 32px; fill: #fff; stroke: var(--bg); stroke-width: 1.6; stroke-linejoin: round; pointer-events: none; animation: rise var(--t) cubic-bezier(.5,0,.2,1) infinite; }
+  @keyframes rise { 0% { transform: translateY(var(--way)); opacity: 0; } 12% { transform: translateY(var(--way)); opacity: 1; } 48%, 80% { transform: none; opacity: 1; } 92%, 100% { transform: none; opacity: 0; } }
+  body:not(.two) #beam, body:not(.two) #hand, .learned #hand { display: none; }
+  #try { display: grid; justify-items: center; }
+  #try h1 { margin-top: clamp(20px, 5vh, 40px); }
   #try p { font-size: 15px; }
-  /* Right below the arrow, not in the middle of the window. */
-  #try { max-width: 480px; align-self: start; margin-top: 8px; }
-  main:has(#try:not([hidden])) { align-content: start; }
+  #cast { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(var(--s) * .2); max-width: min(620px, 86vw); padding-top: clamp(16px, 9vh, 90px); }
+  #cast .icon { width: var(--s); height: var(--s); box-shadow: 0 0 0 1px var(--line), 0 18px 30px -8px rgba(0,0,0,.8); }
+  .two:not(.learned) #cast .icon { animation: lift var(--t) ease-in-out infinite; animation-delay: calc(var(--i) * 50ms); }
+  @keyframes lift { 0%, 44%, 90%, 100% { transform: none; } 58%, 76% { transform: translateY(-12px); } }
+  #floor { width: min(560px, 80vw); height: 26px; margin-top: 10px; background: radial-gradient(closest-side, rgba(150,163,255,.3), transparent); }
+  /* Afterwards only the service that opens next is left. */
+  .learned #cast .icon:not(:first-child) { display: none; }
+  .learned #cast .icon { width: calc(var(--s) * 1.3); height: calc(var(--s) * 1.3); }
+  .fly { position: fixed; z-index: 4; transform-origin: 0 0; }
   #how.done { color: var(--accent); }
   #pick { width: min(100%, 940px); }
-  @media (prefers-reduced-motion: reduce) { #dock, #dock .icon, #bar, #arrow { transition: none; animation: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    #dock, #dock .icon, #beam, .two:not(.learned) #bar, .two:not(.learned) #cast .icon { transition: none; animation: none; }
+    #hand { display: none; }
+  }
 </style>
 </head>
 <body>
-<div id="bar" hidden></div><svg id="arrow" viewBox="0 0 48 72" aria-hidden="true" hidden><path d="M24 68V6M8 22L24 6l16 16"/></svg><div id="zone" hidden></div>
+<div id="bar" hidden></div><div id="beam"></div><svg id="hand" viewBox="0 0 26 32" aria-hidden="true"><path d="M3 2v22l5.6-5.2 3.7 8.6 4-1.8-3.7-8.4H21z"/></svg><div id="zone" hidden></div>
 <div id="dock" aria-label="Your dock"></div>
 <main>
   <section id="pick">
@@ -67,8 +83,10 @@
     <div id="grid"></div>
   </section>
   <div id="try" hidden>
-    <h1>Your dock hides up here</h1>
-    <p id="how">Rest the mouse on the light bar at the top to open it.</p>
+    <div id="cast"></div>
+    <div id="floor"></div>
+    <h1 id="head"></h1>
+    <p id="how"></p>
     <p>Sign in to each service once. Screenhall keeps you signed in.</p>
   </div>
 </main>
@@ -110,14 +128,49 @@
     clearTimeout(timer);
     $("pick").hidden = n === 2;
     $("try").hidden = $("bar").hidden = $("zone").hidden = n === 1;
-    $("arrow").toggleAttribute("hidden", n === 1); // an SVG has no hidden property
     document.body.classList.remove("learned");
+    document.body.classList.toggle("two", n === 2);
     $("dock").classList.toggle("away", n === 2);
     $("left").textContent = n === 2 ? "Back" : "Skip";
-    $("how").textContent = "Rest the mouse on the light bar at the top to open it.";
+    $("head").textContent = "Your dock hides up there";
+    $("how").textContent = "Move the mouse up to the light bar.";
     $("how").classList.remove("done");
     draw();
+    if (n === 2) stage();
     $("next").focus();
+  }
+
+  // Puts the picked services into the light.
+  function stage() {
+    const n = picked.length, cast = $("cast");
+    cast.style.setProperty("--s", (n <= 5 ? Math.min(88, innerHeight * 0.14, innerWidth * 0.13) : n <= 12 ? 60 : 42) + "px");
+    cast.replaceChildren(...picked.map((id, i) => {
+      const el = icon(services.find((s) => s.id === id));
+      el.style.setProperty("--i", i);
+      return el;
+    }));
+    $("hand").style.setProperty("--way", Math.max(60, cast.firstChild.getBoundingClientRect().top - 60) + "px");
+  }
+
+  // The first time the dock opens, the services travel from the light into it.
+  function fly() {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const dock = $("dock"), from = [...$("cast").children].map((el) => el.getBoundingClientRect());
+    dock.style.transition = "none"; // the icons need the dock's final place
+    dock.classList.remove("away");
+    [...dock.children].forEach((el, i) => {
+      const a = from[i], to = el.getBoundingClientRect(), copy = el.cloneNode(true);
+      copy.classList.add("fly");
+      Object.assign(copy.style, { left: to.left + "px", top: to.top + "px", width: to.width + "px", height: to.height + "px" });
+      document.body.append(copy);
+      el.style.visibility = "hidden";
+      copy.animate(
+        [{ transform: `translate(${a.left - to.left}px, ${a.top - to.top}px) scale(${a.width / to.width})` }, { transform: "none" }],
+        { duration: 520, delay: Math.min(i * 45, 400), easing: "cubic-bezier(.3,.9,.25,1)", fill: "both" },
+      ).onfinish = () => { el.style.visibility = ""; copy.remove(); };
+    });
+    dock.offsetWidth; // apply the place before the transition is back
+    dock.style.transition = "";
   }
 
   services.forEach((s) => {
@@ -149,8 +202,10 @@
   const open = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
+      if (!document.body.classList.contains("learned")) fly();
       $("dock").classList.remove("away");
-      $("how").textContent = "That's it. Later, click an icon there to switch.";
+      $("head").textContent = "That's it";
+      $("how").textContent = "Later, click an icon up there to switch.";
       $("how").classList.add("done");
       document.body.classList.add("learned");
     }, 150);
@@ -163,6 +218,7 @@
   $("zone").onmouseleave = close;
   $("dock").onmouseenter = () => clearTimeout(timer);
   $("dock").onmouseleave = close;
+  addEventListener("resize", () => { if (step === 2) stage(); });
   addEventListener("contextmenu", (e) => e.preventDefault());
   // A held Enter or space must not press the next step's button as well.
   addEventListener("keydown", (e) => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); });
