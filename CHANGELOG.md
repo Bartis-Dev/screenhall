@@ -1,6 +1,6 @@
 # What's new
 
-Screenhall shows these lines in a small note after an update (`src/news.rs`), so keep them short and
+Screenhall shows these lines in a small card after an update (`src/news.rs`), so keep them short and
 in the user's words: one line per new function. Small repairs and speed-ups together are just
 "Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
 fail when the version in `Cargo.toml` has no section.
@@ -8,6 +8,7 @@ fail when the version in `Cargo.toml` has no section.
 ## 0.1.13
 - New users pick their services at the first start
 - Bug fixes
+- After an update, a bigger card lists what is new, also from versions you skipped
 
 ## 0.1.12
 - A new app icon: three screens of coloured glass
