@@ -41,14 +41,21 @@ fn lines<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<&'a s
 }
 
 /// What to show at this start: nothing unless this is the first start of a newer version. The
-/// version that ran last is kept in `<data>\last-version`.
+/// version that ran last is kept in `<data>\last-version`. That start also refreshes the icons.
 pub fn pending(data: &Path) -> Vec<&'static str> {
+    if last_version(data).as_deref() != Some(crate::update::CURRENT) {
+        crate::shortcut::refresh_icons();
+    }
     pending_in(data, CHANGELOG, crate::update::CURRENT)
+}
+
+fn last_version(data: &Path) -> Option<String> {
+    std::fs::read_to_string(data.join("last-version")).ok().map(|v| v.trim().to_string())
 }
 
 fn pending_in<'a>(data: &Path, changelog: &'a str, current: &str) -> Vec<&'a str> {
     let file = data.join("last-version");
-    let last = std::fs::read_to_string(&file).ok().map(|v| v.trim().to_string());
+    let last = last_version(data);
     if last.as_deref() == Some(current) {
         return Vec::new();
     }
