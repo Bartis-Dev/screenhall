@@ -18,12 +18,16 @@
   #sub { color: var(--text-dim); font-size: 13px; }
   /* Scrolls when many versions do not fit into Screenhall's window. */
   main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--hover) transparent; }
+  /* Fades out at the bottom as long as there is more below. */
+  main.more { mask-image: linear-gradient(#000 calc(100% - 36px), transparent); }
   section + section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
   h2 { margin-bottom: 3px; font-size: 13px; font-weight: 600; color: var(--text-dim); }
   section:first-child h2 { font-size: 14px; color: var(--text); }
   h2 span { margin-left: 8px; padding: 2px 8px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 12px; }
   ul { padding-left: 18px; color: var(--text-dim); }
   section:first-child ul { color: var(--text); }
+  #fixes { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 13px; }
+  li { overflow-wrap: anywhere; }
   li + li { margin-top: 3px; }
   li::marker { color: var(--accent); }
   footer { flex: none; display: flex; justify-content: flex-end; }
@@ -45,16 +49,23 @@
   const { from, versions } = /*INFO*/ {};
   const many = versions.length > 1;
   $("sub").textContent = many ? `${versions.length} updates since ${from}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
-  $("list").append(...versions.map(([version, lines], i) => {
+  // Older versions that only repaired something share one line at the end.
+  const shown = versions.filter(([, lines], i) => !i || lines.some((text) => text !== "Bug fixes"));
+  const fixes = versions.length - shown.length;
+  $("list").append(...shown.map(([version, lines], i) => {
     const list = el("ul", ...lines.map((text) => el("li", text)));
     // With a single version its number is in the line above already.
     return many ? el("section", el("h2", version, ...(i ? [] : [el("span", "now installed")])), list) : el("section", list);
   }));
+  if (fixes) $("list").append(Object.assign(el("p", `Bug fixes in ${fixes} more version${fixes > 1 ? "s" : ""}`), { id: "fixes" }));
+  const more = () => $("list").classList.toggle("more", $("list").scrollTop + $("list").clientHeight < $("list").scrollHeight - 4);
+  $("list").onscroll = more;
   $("close").onclick = () => send("close");
   addEventListener("contextmenu", (e) => e.preventDefault());
   // The height at which nothing scrolls: everything but the list as it is, plus the whole list.
   document.body.style.height = "auto";
   send(`height:${Math.ceil(document.body.getBoundingClientRect().height)}`);
   document.body.style.height = "";
+  new ResizeObserver(more).observe($("list"));
 </script>
 </html>

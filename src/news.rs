@@ -2,19 +2,24 @@
 //! text is CHANGELOG.md, built into the exe. It sits in the corner of Screenhall's window, never
 //! takes the keyboard, and stays until the user closes it.
 
+use crate::model::Edge;
 use crate::{BG, Ev, Shared, Target, fill, float};
 use serde::Serialize;
 use std::path::Path;
-use tao::{dpi::LogicalSize, window::Window};
+use tao::{dpi::LogicalSize, platform::windows::WindowExtWindows, window::Window};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 pub(crate) const NEWS_HTML: &str = include_str!("news.html");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const LOGO: &str = include_str!("../assets/logo.svg");
 const WIDTH: f64 = 390.0;
-/// The page reports the height its text needs. It gets at least this, and at most what Screenhall's
-/// window has room for; then its list scrolls.
-const MIN_HEIGHT: f64 = 60.0;
+/// The page reports the height its text needs. It gets it within these bounds and as far as
+/// Screenhall's window has room, with some left for the dock; beyond that its list scrolls.
+const MIN_HEIGHT: f64 = 120.0;
+const MAX_HEIGHT: f64 = 560.0;
+const DOCK_ROOM: f64 = 130.0;
 
 /// The update that just happened.
 #[derive(Debug, PartialEq, Serialize)]
@@ -48,37 +53,48 @@ fn versions<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<(&
     out
 }
 
-/// What to show at this start: nothing unless this is the first start of a newer version. The
-/// version that ran last is kept in `<data>\last-version`.
+/// What to show at this start: nothing unless a newer version runs than the one whose news the user
+/// confirmed last. That one is kept in `<data>\last-version`; see `confirm`.
 pub fn pending(data: &Path) -> Option<Update<'static>> {
     pending_in(data, CHANGELOG, crate::update::CURRENT)
 }
 
 fn pending_in<'a>(data: &Path, changelog: &'a str, current: &str) -> Option<Update<'a>> {
-    let file = data.join("last-version");
-    let last = std::fs::read_to_string(&file).ok().map(|v| v.trim().to_string());
+    let file = std::fs::read_to_string(data.join("last-version"));
+    // Versions before 0.1.11 did not keep the file, but they left a session behind. Without either
+    // this is a new user, to whom everything is new.
+    let new_user = file.is_err() && !data.join("session.json").exists();
+    let last = file.ok().map(|v| v.trim().to_string()).filter(|v| v.split('.').all(|p| p.parse::<u64>().is_ok()));
     if last.as_deref() == Some(current) {
         return None;
     }
-    let _ = std::fs::write(&file, current);
-    // Versions before 0.1.11 did not keep the file, but they left a session behind. Without one
-    // this is a new user, to whom everything is new.
-    if last.is_none() && !data.join("session.json").exists() {
+    let versions = if new_user { Vec::new() } else { versions(changelog, last.as_deref(), current) };
+    if versions.is_empty() {
+        confirm_in(data, current);
         return None;
     }
-    let versions = versions(changelog, last.as_deref(), current);
-    (!versions.is_empty()).then_some(Update { from: last, versions })
+    Some(Update { from: last, versions })
+}
+
+/// The user closed the card. Until then it comes back at the next start, together with the news of
+/// any version installed meanwhile.
+pub fn confirm(data: &Path) {
+    confirm_in(data, crate::update::CURRENT);
+}
+
+fn confirm_in(data: &Path, current: &str) {
+    let _ = std::fs::write(data.join("last-version"), current);
 }
 
 pub struct News {
     pub window: Window,
     pub view: WebView,
     /// What the page asked for, in logical pixels.
-    height: f64,
+    pub height: Option<f64>,
 }
 
 impl News {
-    /// Stays hidden until the page reported its height, see `show`.
+    /// Stays hidden until the page reported its height, see `place`.
     pub fn new(target: &Target, main: &Window, sh: &Shared, update: &Update) -> News {
         let window = float::build(target, main, true, "What's new in Screenhall", LogicalSize::new(WIDTH, MIN_HEIGHT), false);
         let info = serde_json::json!(update);
@@ -95,26 +111,23 @@ impl News {
             .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
             .build_as_child(&window)
             .expect("create news");
-        News { window, view, height: MIN_HEIGHT }
+        News { window, view, height: None }
     }
 
-    pub fn show(&mut self, main: &Window, height: f64) {
-        self.height = height.max(MIN_HEIGHT);
-        self.place(main);
-    }
-
-    /// After Screenhall's window changed its size: the button must not end up outside of it.
-    pub fn fit(&self, main: &Window) {
-        if self.window.inner_size().height > main.inner_size().height {
-            self.place(main);
-        }
-    }
-
-    fn place(&self, main: &Window) {
-        let room = main.inner_size().height as f64 / main.scale_factor() - 2.0 * float::MARGIN;
-        let size = LogicalSize::new(WIDTH, self.height.min(room).max(MIN_HEIGHT));
-        float::place(&self.window, main, size, None, true);
-        let _ = self.view.set_bounds(fill(&self.window));
+    /// Puts the card into the corner of Screenhall's window that is farthest from the dock.
+    pub fn place(&self, main: &Window, dock: Edge) {
+        // A minimized window has no size to go by; its owned windows are hidden with it.
+        let Some(height) = self.height.filter(|_| !main.is_minimized()) else { return };
+        let (f, area) = (main.scale_factor(), float::client(main));
+        let px = |v: f64| (v * f).round() as i32;
+        let room = (area.bottom - area.top) as f64 / f - float::MARGIN - DOCK_ROOM;
+        let (w, h) = (px(WIDTH), px(height.min(room).clamp(MIN_HEIGHT, MAX_HEIGHT)));
+        let margin = px(float::MARGIN);
+        let x = if dock == Edge::Right { area.left + margin } else { area.right - w - margin };
+        let y = if dock == Edge::Bottom { area.top + margin } else { area.bottom - h - margin };
+        // Not over a film in fullscreen; it is back afterwards.
+        let show = if main.fullscreen().is_some() { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
+        let _ = unsafe { SetWindowPos(HWND(self.window.hwnd() as _), None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | show) };
     }
 }
 
@@ -145,14 +158,21 @@ mod tests {
     }
 
     #[test]
-    fn shows_once_after_an_update_and_never_to_new_users() {
+    fn shows_until_confirmed_after_an_update_and_never_to_new_users() {
         let update = |from: Option<&str>| Some(Update { from: from.map(Into::into), versions: vec![("0.1.10", vec!["Bug fixes", "Small thing"])] });
         let dir = std::env::temp_dir().join(format!("screenhall-news-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(pending_in(&dir, LOG, "0.1.9"), None, "first start ever");
         assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")));
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "quit without closing the card");
+        assert_eq!(pending_in(&dir, LOG, "0.2.0").unwrap().versions.len(), 2, "updated again without closing it");
+        confirm_in(&dir, "0.1.10");
         assert_eq!(pending_in(&dir, LOG, "0.1.10"), None, "second start");
+        assert_eq!(pending_in(&dir, LOG, "0.1.9"), None, "an older version again");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "and back");
+        std::fs::write(dir.join("last-version"), "gibberish").unwrap();
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(None), "a broken file");
         // From a version that did not keep the file yet.
         std::fs::remove_file(dir.join("last-version")).unwrap();
         std::fs::write(dir.join("session.json"), "{}").unwrap();

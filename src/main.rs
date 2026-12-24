@@ -653,10 +653,8 @@ impl App {
         if let Some(m) = &self.mini {
             float::stack(&pip.window, &m.window);
         }
-        if let Some(n) = &self.news {
-            float::stack(&n.window, &pip.window);
-        }
         self.pip = Some(pip);
+        self.place_news();
     }
 
     fn open_mini(&mut self, target: &Target, src: Src) {
@@ -674,10 +672,8 @@ impl App {
         if let Some(p) = &self.pip {
             float::stack(&mini.window, &p.window);
         }
-        if let Some(n) = &self.news {
-            float::stack(&n.window, &mini.window);
-        }
         self.mini = Some(mini);
+        self.place_news();
     }
 
     fn close_mini(&mut self) {
@@ -836,6 +832,19 @@ impl App {
             self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         }
         let _ = self.dock.evaluate_script(&format!("setFullscreen({on})"));
+        self.place_news();
+    }
+
+    /// The card with the news in its corner, off the other small windows and in Screenhall's window.
+    fn place_news(&self) {
+        let Some(n) = &self.news else { return };
+        n.place(&self.window, self.sh.settings.borrow().dock.edge);
+        for other in self.pip.iter().map(|p| &p.window).chain(self.mini.iter().map(|m| &m.window)) {
+            float::stack(&n.window, other);
+        }
+        if !self.window.is_minimized() {
+            float::follow(&n.window, &self.window, 0, 0);
+        }
     }
 
     /// The dock's fullscreen button: like F11 on the page on screen. Out of a page's own
@@ -885,12 +894,10 @@ impl App {
     fn layout(&self, id: WindowId) {
         if id == self.window.id() {
             self.place_dock();
-            if let Some(n) = &self.news {
-                n.fit(&self.window);
-            }
             for w in self.inner_small() {
                 float::follow(w, &self.window, 0, 0);
             }
+            self.place_news();
             for (i, wv) in self.views.iter().enumerate() {
                 let floats = self.pip.as_ref().is_some_and(|p| p.src == Src::Service(i));
                 if let Some(wv) = wv.as_ref().filter(|_| !floats) {
@@ -906,6 +913,8 @@ impl App {
             }
         } else if let Some(m) = self.mini.as_ref().filter(|m| m.window.id() == id) {
             let _ = m.view.set_bounds(fill(&m.window));
+        } else if let Some(n) = self.news.as_ref().filter(|n| n.window.id() == id) {
+            let _ = n.view.set_bounds(fill(&n.window));
         }
         self.yt.layout(id);
     }
@@ -983,6 +992,7 @@ impl App {
             self.moving = false;
             let _ = self.sh.save_settings(&self.sh.settings.borrow());
             let _ = self.sh.proxy.send_event(Ev::SettingsChanged);
+            self.place_news();
             return;
         }
         let to = DockPlace::nearest(x, y, width, height);
@@ -1344,8 +1354,10 @@ impl App {
             Ev::News(msg) => {
                 if msg == "close" {
                     self.news = None;
-                } else if let (Some(n), Some(height)) = (&mut self.news, msg.strip_prefix("height:").and_then(|h| h.parse().ok())) {
-                    n.show(&self.window, height);
+                    news::confirm(&self.sh.dir);
+                } else if let Some(n) = &mut self.news {
+                    n.height = msg.strip_prefix("height:").and_then(|h| h.parse().ok());
+                    self.place_news();
                 }
             }
             Ev::Open(i, url) => {

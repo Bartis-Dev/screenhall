@@ -77,7 +77,7 @@ fn work_area(m: HMONITOR) -> RECT {
 }
 
 /// Screenhall's window content in screen pixels.
-fn client(main: &Window) -> RECT {
+pub fn client(main: &Window) -> RECT {
     let p = main.inner_position().unwrap_or_default();
     let s = main.inner_size();
     RECT { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 }
@@ -85,7 +85,7 @@ fn client(main: &Window) -> RECT {
 
 /// Shows the window at its last place, or at the bottom right of the screen Screenhall is on.
 /// Inside Screenhall's window: at the bottom right of that window.
-pub fn place(w: &Window, main: &Window, size: LogicalSize<f64>, at: Option<(f64, f64)>, inside: bool) {
+fn place(w: &Window, main: &Window, size: LogicalSize<f64>, at: Option<(f64, f64)>, inside: bool) {
     let f = main.scale_factor();
     let (width, height) = ((size.width * f) as i32, (size.height * f) as i32);
     let at = at.filter(|_| !inside);
