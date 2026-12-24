@@ -318,12 +318,14 @@
   // The name of a tab, open or closed, shows beside the list, over the page: there it has room.
   // Collapsed, the button that closes the tab is there too, out of the way of the clicks that
   // select a tab.
+  // The buttons' names join it there when the list is collapsed: 48 px cut them off.
   let tipOut = false;
   window.tipOutside = (el) => {
-    const tab = !!el?.matches(".tab, .past");
-    if (tab) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: document.documentElement.classList.contains("collapsed") ? +el.dataset.id : null } });
+    const collapsed = document.documentElement.classList.contains("collapsed");
+    const out = !!el && (collapsed || el.matches(".tab, .past"));
+    if (out) send({ cmd: "tip", tip: { text: el.dataset.tip, y: centre(el), dpr: devicePixelRatio, close: collapsed && el.matches(".tab") ? +el.dataset.id : null } });
     else if (tipOut) send({ cmd: "tip", tip: null });
-    return tipOut = tab;
+    return tipOut = out;
   };
 
   const outside = (e) => e.clientX < -DETACH_PX || e.clientX > innerWidth + DETACH_PX;

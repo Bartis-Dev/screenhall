@@ -1,4 +1,4 @@
-// The tooltip of a YouTube tab, drawn in the page next to the tab list: the list is a WebView of its
+// The tooltip of the YouTube tab list, drawn in the page next to the tab list: the list is a WebView of its
 // own and cannot draw past its edge. Called with { text, y, dpr, right, close }, or with null to hide
 // it, or with false when the mouse left the tab.
 // y: the tab's centre in the list, dpr: the list's devicePixelRatio, right: the list is at the right,
@@ -22,7 +22,7 @@
     padding: "7px 11px", "border-radius": "6px", background: "#27272a", color: "#f4f4f5",
     "box-shadow": "0 0 0 1px rgba(255, 255, 255, 0.16), 0 6px 18px rgba(0, 0, 0, 0.45)",
     font: '12px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
-    "overflow-wrap": "anywhere", "pointer-events": "none",
+    "overflow-wrap": "anywhere", "white-space": "pre-line", "pointer-events": "none",
   };
   for (const [name, value] of Object.entries(style)) host.style.setProperty(name, value, "important");
   host.textContent = tip.text;
