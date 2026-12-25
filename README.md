@@ -100,7 +100,8 @@ Screenhall itself connects to:
 
 - the services you open, as any browser would;
 - GitHub, at the start and every 6 hours, to look for a new version and read what it brings. Settings >
-  Updates turns that off; its button still checks by hand. Nothing is installed without a click.
+  Updates and the installer can turn that off; the button there still checks by hand.
+  Nothing is installed without a click.
 
 ## Limits
 

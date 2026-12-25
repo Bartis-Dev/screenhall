@@ -17,7 +17,7 @@
   #x:focus-visible { outline-offset: -3px; }
   .big #go { min-width: 200px; }
   .opt { color: var(--text-dim); }
-  .opt label { display: flex; gap: 8px; align-items: center; height: 32px; cursor: pointer; }
+  .opt label { flex: none; display: flex; gap: 8px; align-items: center; height: 32px; cursor: pointer; }
   .opt input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
   #folder { max-width: 260px; height: 32px; padding: 0; border: 0; background: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--hover); }
   #folder:hover, .opt label:hover { color: var(--text); }
@@ -34,6 +34,7 @@
   <div class="row opt" id="opt" hidden>
     <label><input type="checkbox" id="desktop" checked>Desktop icon</label>
     <label id="pinrow"><input type="checkbox" id="pin">Pin to taskbar</label>
+    <label><input type="checkbox" id="updates">Look for updates</label>
     <button id="folder">Change folder</button>
   </div>
 </div>
@@ -109,7 +110,7 @@
   function begin() {
     say = () => { $("text").textContent = Math.round(shown / (install ? 1 : LOADED) * 100) + " %"; };
     if (install) {
-      const wish = { desktop: $("desktop").checked, pin: $("pin").checked && !$("pinrow").hidden };
+      const wish = { desktop: $("desktop").checked, pin: $("pin").checked && !$("pinrow").hidden, updates: $("updates").checked };
       // What replaces an installed copy cannot be taken back halfway.
       look("Installing Screenhall", "0 %", info.installed ? "" : "Cancel", "", true);
       $("x").hidden = info.installed;
@@ -178,6 +179,7 @@
   addEventListener("contextmenu", (e) => e.preventDefault());
   $("scene").classList.add(install ? "big" : "small");
   $("pinrow").hidden = !info.pin;
+  $("updates").checked = info.updates;
   last = performance.now();
   start[info.mode]();
   $("go").focus({ focusVisible: false });

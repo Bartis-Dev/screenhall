@@ -1793,7 +1793,12 @@ fn main() {
         pin::wish(&dir);
     }
     let news = news::pending(&dir);
-    let settings = model::load_json::<Settings>(&dir.join("settings.json")).sanitized();
+    if let Some(on) = from.as_ref().and_then(|f| f.updates) {
+        if let Err(e) = model::choose_updates(&dir, on) {
+            note(&dir, &format!("choice of the installer: {e}"));
+        }
+    }
+    let settings = model::load_settings(&dir);
     let shared = Rc::new(Shared {
         ctx: RefCell::new(WebContext::new(Some(dir.join("webview")))),
         args: browser_args(settings.gpu),
