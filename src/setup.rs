@@ -205,7 +205,12 @@ fn run(job: Job) -> ! {
                     Job::Install(..) => ("Installing Screenhall".into(), "Screenhall opens in a moment"),
                     Job::Swap(s) => (format!("Installing Screenhall {}", s.version), "Screenhall opens again in a moment"),
                 };
-                let from = Arrive { pid, at, big, title, text: text.into(), pin: wish.pin };
+                let leftovers = match &job {
+                    Job::Swap(s) if s.setup => vec![s.file.clone(), arrive::folder(s.pid)],
+                    Job::Swap(s) => vec![arrive::folder(s.pid)],
+                    Job::Install(..) => Vec::new(), // the user's own download
+                };
+                let from = Arrive { pid, at, big, title, text: text.into(), pin: wish.pin, leftovers };
                 window.set_always_on_top(true);
                 // The new Screenhall may take the keyboard.
                 let _ = unsafe { AllowSetForegroundWindow(u32::MAX) };
@@ -353,6 +358,8 @@ fn swap(s: Swap, progress: PathBuf, proxy: EventLoopProxy<SetupEv>) {
 fn open(exe: &Path, from: &Arrive, proxy: EventLoopProxy<SetupEv>) -> Result<(), String> {
     let arrived = Signal::new(from.pid, "arrived");
     let mut child: Child = Command::new(exe)
+        // Not in the folder of the setup, which could not be deleted then.
+        .current_dir(exe.parent().unwrap_or(exe))
         .env(arrive::ENV, serde_json::json!(from).to_string())
         .spawn()
         .map_err(|e| format!("Windows could not start Screenhall: {e}"))?;

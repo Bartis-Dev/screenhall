@@ -6,7 +6,7 @@
 use crate::model::Edge;
 use crate::{Ev, Shared, Target, themed};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
@@ -38,6 +38,8 @@ pub struct Arrive {
     pub text: String,
     /// The user wants Screenhall in the taskbar.
     pub pin: bool,
+    /// What is not needed any more: the download, and the folder of the Screenhall before an update.
+    pub leftovers: Vec<PathBuf>,
 }
 
 /// A named event both processes can set and wait for.
@@ -72,6 +74,18 @@ impl Drop for Signal {
 /// Where the window of process `pid` keeps its files: its browser profile, the progress, a copy of the exe.
 pub fn folder(pid: u32) -> PathBuf {
     std::env::temp_dir().join("screenhall-setup").join(pid.to_string())
+}
+
+/// Only what Screenhall itself puts into the temporary folder may be deleted: its setups and the
+/// folders of its windows.
+fn ours(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    match path.parent() {
+        Some(p) if p == temp => name.starts_with("screenhall-setup-") && name.ends_with(".exe"),
+        Some(p) if p == temp.join("screenhall-setup") => name.parse::<u32>().is_ok(),
+        _ => false,
+    }
 }
 
 impl Arrive {
@@ -117,6 +131,7 @@ impl Arrive {
     /// The scene is on screen: the window that started Screenhall may go. `Ev::Arrive` follows.
     pub fn painted(&self, sh: &Shared) {
         let (pid, p) = (self.pid, sh.proxy.clone());
+        let mut rest: Vec<PathBuf> = self.leftovers.iter().filter(|f| ours(f)).cloned().chain([folder(pid)]).collect();
         std::thread::spawn(move || {
             let gone = Signal::new(pid, "gone");
             if let Some(s) = Signal::new(pid, "arrived") {
@@ -129,7 +144,8 @@ impl Arrive {
             // Its process ends now, but its browser holds on to the files a little longer.
             for _ in 0..6 {
                 std::thread::sleep(Duration::from_secs(5));
-                if std::fs::remove_dir_all(folder(pid)).is_ok() || !folder(pid).exists() {
+                rest.retain(|f| f.exists() && std::fs::remove_file(f).or_else(|_| std::fs::remove_dir_all(f)).is_err());
+                if rest.is_empty() {
                     break;
                 }
             }
@@ -231,6 +247,15 @@ mod tests {
     fn understands_other_versions() {
         let from: Arrive = serde_json::from_str(r#"{"pid":7,"big":true,"later":1}"#).unwrap();
         assert_eq!(from, Arrive { pid: 7, big: true, ..Default::default() });
+    }
+
+    #[test]
+    fn deletes_only_its_own_files() {
+        let temp = std::env::temp_dir();
+        assert!(ours(&temp.join("screenhall-setup-0.1.14.exe")) && ours(&folder(12)));
+        for other in [temp.clone(), temp.join("screenhall-setup"), temp.join("other.exe"), temp.join(r"screenhall-setup\..\x"), r"C:\screenhall-setup-1.exe".into()] {
+            assert!(!ours(&other), "{}", other.display());
+        }
     }
 
     #[test]

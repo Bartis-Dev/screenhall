@@ -419,7 +419,8 @@ impl App {
             Some([_, _, w, h]) => wb.with_inner_size(LogicalSize::new(w, h)),
             None => wb.with_inner_size(LogicalSize::new(1280.0, 760.0)),
         };
-        let window = wb.build(target).expect("create window");
+        // Shown once it is in its place, so that it does not jump.
+        let window = wb.with_visible(false).build(target).expect("create window");
         // The first window opens around the installer it comes from.
         if let Some(from) = from.as_ref().filter(|_| session.window.is_none() && !session.maximized) {
             let (outer, inner, f) = (window.outer_size(), window.inner_size(), window.scale_factor());
@@ -427,6 +428,7 @@ impl App {
             let (x, y) = from.around((outer.width as i32, outer.height as i32), outer.height as i32 - inner.height as i32 - 2 * frame, f, float::screen(&window));
             window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
         }
+        window.set_visible(true);
         let window = Rc::new(window);
         // A window of its own: a transparent WebView inside the main window would show the
         // window's background, not the service's WebView behind it.
