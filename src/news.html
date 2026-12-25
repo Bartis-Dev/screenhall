@@ -30,35 +30,44 @@
   li { overflow-wrap: anywhere; }
   li + li { margin-top: 8px; }
   li::marker { color: var(--text-dim); }
-  footer { flex: none; display: flex; justify-content: flex-end; }
+  footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; }
+  [hidden] { display: none !important; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 <body>
 <header>
   <!--LOGO-->
-  <div><h1>What's new in Screenhall</h1><div id="sub"></div></div>
+  <div><h1 id="title">What's new in Screenhall</h1><div id="sub"></div></div>
 </header>
 <main id="list"></main>
-<footer><button class="btn main" id="close">Got it</button></footer>
+<footer><button class="btn" id="close">Later</button><button class="btn main" id="go">Update now</button></footer>
 <script>
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(msg);
   const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
-  const { from, versions } = /*INFO*/ {};
+  const { from, versions, offer } = /*INFO*/ {};
   const many = versions.length > 1;
-  $("sub").textContent = many ? `${versions.length} updates${from ? ` since ${from}` : ""}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
+  if (offer) $("title").textContent = `Screenhall ${offer} is available`;
+  else {
+    $("go").hidden = true;
+    $("close").textContent = "Got it";
+    $("close").className = "btn main";
+  }
+  $("sub").textContent = offer ? `You have ${from}. Your tabs open again after the update.` : many ? `${versions.length} updates${from ? ` since ${from}` : ""}` : `Updated ${from ? `from ${from} ` : ""}to ${versions[0][0]}`;
   // Older versions that only repaired something share one line at the end.
   const shown = versions.filter(([, lines], i) => !i || lines.some((text) => text !== "Bug fixes"));
   const fixes = versions.length - shown.length;
   $("list").append(...shown.map(([version, lines], i) => {
     const list = el("ul", ...lines.map((text) => el("li", text)));
     // With a single version its number is in the line above already.
-    return many ? el("section", el("h2", version, ...(i ? [] : [el("span", "now installed")])), list) : el("section", list);
+    return many ? el("section", el("h2", version, ...(i || offer ? [] : [el("span", "now installed")])), list) : el("section", list);
   }));
   if (fixes) $("list").append(Object.assign(el("p", `Bug fixes in ${fixes} more version${fixes > 1 ? "s" : ""}`), { id: "fixes" }));
   const more = () => $("list").classList.toggle("more", $("list").scrollTop + $("list").clientHeight < $("list").scrollHeight - 4);
   $("list").onscroll = more;
+  $("list").hidden = !versions.length;
   $("close").onclick = () => send("close");
+  $("go").onclick = () => send("update");
   addEventListener("contextmenu", (e) => e.preventDefault());
   // The height at which nothing scrolls: everything but the list as it is, plus the whole list.
   document.body.style.height = "auto";

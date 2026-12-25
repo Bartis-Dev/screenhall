@@ -99,7 +99,8 @@ the page hangs.
 Screenhall itself connects to:
 
 - the services you open, as any browser would;
-- GitHub, at most once a day, to look for a new version (Settings > Updates checks by hand).
+- GitHub, at the start and every 6 hours, to look for a new version and read what it brings. Settings >
+  Updates turns that off; its button still checks by hand. Nothing is installed without a click.
 
 ## Limits
 
@@ -131,7 +132,8 @@ For tests next to a running copy:
 - `SCREENHALL_LOG=1`: every message of the pages goes to `debug.log` in the data folder.
 
 What a change brings goes into [CHANGELOG.md](CHANGELOG.md) with the change itself, in one short
-line. Screenhall shows them in a small card after an update, for every version since the last one.
+line. Screenhall shows them in a small card that offers a new version, for every version since the
+installed one. Who updated without that card sees them after the update.
 
 Release: bump `version` in `Cargo.toml` (the tests fail if `CHANGELOG.md` has no section for it), commit, and push an annotated tag `v<version>` whose
 message holds the release notes. `.github/workflows/release.yml` tests, builds, packs the

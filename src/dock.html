@@ -78,6 +78,11 @@
   [data-edge="left"] .line, [data-edge="right"] .line { width: calc(var(--tile) - 12px); height: 1px; }
   .tool .icon { background: var(--hover); }
   .tool svg { width: 54%; height: 54%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  /* A new version is waiting. */
+  #settings.update::before {
+    content: ""; position: absolute; z-index: 1; top: -3px; right: -3px; width: 12px; height: 12px;
+    border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #27272a;
+  }
   @media (prefers-reduced-motion: reduce) { nav, button, .handle { transition: none; } }
 </style>
 <div class="handle"></div>
@@ -199,6 +204,16 @@
     b.querySelector(".name").textContent = label;
     b.querySelector("svg").innerHTML = on ? SHRINK : EXPAND;
   }
+  let update = false;
+  function setUpdate(on) {
+    update = on;
+    const b = document.getElementById("settings");
+    if (!b) return;
+    const label = on ? "Settings, update available" : "Settings";
+    b.classList.toggle("update", on);
+    b.setAttribute("aria-label", label);
+    b.querySelector(".name").textContent = label;
+  }
   function setActive(id) { active = id; tiles.forEach((el) => el.setAttribute("aria-current", el.dataset.id === id)); }
   // icon: the logo as a data URL; glyph: an SVG drawn small on the tile colour.
   function setServices(list) {
@@ -229,6 +244,7 @@
     fit();
     setActive(active);
     setFullscreen(full);
+    setUpdate(update);
   }
   setEdge(/*EDGE*/ "top");
   setServices(/*SERVICES*/ []);

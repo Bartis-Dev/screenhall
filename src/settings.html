@@ -63,6 +63,9 @@
   .btn { border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-sm); padding: 7px 14px; flex: none; }
   .btn:hover { background: var(--hover); }
   .btn:active { background: var(--surface); }
+  .btn.go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .btn.go:hover { background: var(--accent-hover); }
+  .btn.go:active { background: var(--accent-active); }
   .empty { padding: 20px; color: var(--text-dim); }
   .note { color: var(--text-dim); font-size: 13px; margin: 0; }
   .note.error { color: var(--error-text); }
@@ -136,9 +139,26 @@
   }
   const set = (object, key) => (value) => { object[key] = value; save(); };
 
+  function updates() {
+    const s = state.settings, v = state.available;
+    return section("Updates", card(
+      v ? h("div.row", {}, label(`Screenhall ${v} is available`, `You have ${state.version}`), h("div.inputs", {},
+          button("news", "What's new", () => send({ cmd: "news" })),
+          h("button.btn.go", { "data-key": "install", onclick: () => send({ cmd: "install" }) }, "Update now")))
+        : row(`Screenhall ${state.version}`, "", h("button.btn", {
+          "data-key": "update", disabled: update.busy ? "" : null,
+          onclick: () => { update = { busy: true, text: "Checking..." }; draw(); send({ cmd: "update" }); },
+        }, "Check for updates")),
+      row("Look for updates automatically", "Asks GitHub at the start and every 6 hours. Nothing is installed without your click.",
+        toggle("updates", "Look for updates automatically", s.updates, set(s, "updates")))),
+      !v && update.text ? h("p.note", { role: "status", "aria-live": "polite" }, update.text) : null);
+  }
+
   function general() {
     const s = state.settings;
     return [
+      // A new version waits: first what the dot on the dock's gear is about.
+      ...(state.available ? [updates()] : []),
       section("Performance", card(
         row("Hardware acceleration", "Off moves video decoding and drawing to the processor. 4K may then not be available.", toggle("gpu", "Hardware acceleration", s.gpu, set(s, "gpu"))),
         s.gpu !== state.gpu ? row("Restart needed", "The change takes effect when Screenhall starts again.", button("restart", "Restart now", () => send({ cmd: "restart" }))) : null)),
@@ -155,12 +175,7 @@
       section("Windows", card(...[["startmenu", "Show in Start menu", "Find Screenhall in Windows search and pin it"], ["autostart", "Start with Windows", "Opens Screenhall when you sign in"]].map(
         ([kind, text, hint]) => row(text, hint, toggle(kind, text, state.shell[kind], (on) => { error = ""; send({ cmd: "shortcut", kind, on }); })))),
         h("p.note", {}, "Both entries point at this screenhall.exe. Moved the exe? Switch them off and on again.")),
-      section("Updates", card(
-        row(`Screenhall ${state.version}`, "Looks for a new version once a day on GitHub", h("button.btn", {
-          "data-key": "update", disabled: update.busy ? "" : null,
-          onclick: () => { update = { busy: true, text: "Checking..." }; draw(); send({ cmd: "update" }); },
-        }, "Check for updates"))),
-        update.text ? h("p.note", { role: "status", "aria-live": "polite" }, update.text) : null),
+      ...(state.available ? [] : [updates()]),
     ];
   }
 

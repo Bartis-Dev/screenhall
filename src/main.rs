@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
@@ -143,8 +143,10 @@ enum Ev {
     Focus,
     /// Result of a manual update check, for the settings page.
     UpdateStatus(String),
-    /// A newer version was found.
-    UpdateFound(String),
+    /// A newer version, and whether the user asked for it by hand.
+    UpdateFound(update::Offer, bool),
+    /// The check failed.
+    UpdateUnknown,
     /// From the update window: "later", "update", "cancel" or "drag".
     UpdateDialog(String),
     /// Downloading or starting the new version failed.
@@ -190,7 +192,12 @@ enum SettingsCmd {
     Reload { id: String },
     Restart,
     Close,
+    /// Look for a new version now.
     Update,
+    /// What the version on offer brings.
+    News,
+    /// Update to the version on offer.
+    Install,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +243,9 @@ struct App {
     settings_view: Option<WebView>,
     onboarding_view: Option<WebView>,
     update: Option<update::Dialog>,
+    /// A newer version than this one, once it was found.
+    available: Option<update::Offer>,
+    checks: update::Schedule,
     page: Option<Page>,
     /// Hidden services that still play.
     awake: HashSet<usize>,
@@ -251,7 +261,7 @@ struct App {
     /// At most one of the two windows is open, and it belongs to `now`.
     pip: Option<Pip>,
     mini: Option<Mini>,
-    /// What the last update brought, from the first start after it until the user closes it.
+    /// What the last update brought or the next one brings, until the user closes it.
     news: Option<news::News>,
     /// The installer or update window that started this Screenhall, until its scene is gone.
     from: Option<arrive::Arrive>,
@@ -490,6 +500,8 @@ impl App {
             settings_view: None,
             onboarding_view: None,
             update: None,
+            available: None,
+            checks: update::Schedule::new(),
             page: None,
             awake: HashSet::new(),
             slept: HashSet::new(),
@@ -1214,6 +1226,7 @@ impl App {
             "shell": { "startmenu": shortcut::exists("startmenu"), "autostart": shortcut::exists("autostart") },
             "gpu": self.gpu,
             "version": env!("CARGO_PKG_VERSION"),
+            "available": self.available.as_ref().map(|o| &o.version),
         });
         let _ = wv.evaluate_script(&format!("render({data}, {})", serde_json::json!(tab)));
     }
@@ -1255,9 +1268,42 @@ impl App {
                 self.go(target, last);
             }
             SettingsCmd::Update => {
-                let (dir, proxy) = (self.sh.dir.clone(), self.sh.proxy.clone());
-                std::thread::spawn(move || run_update(&dir, &proxy, true));
+                let proxy = self.sh.proxy.clone();
+                std::thread::spawn(move || run_update(&proxy, true));
             }
+            SettingsCmd::News => self.open_offer(target),
+            SettingsCmd::Install => self.install(target),
+        }
+    }
+
+    /// The card that offers the new version, with what it brings.
+    fn open_offer(&mut self, target: &Target) {
+        let Some(offer) = &self.available else { return };
+        let news = news::News::new(target, &self.window, &self.sh, &news::Update::offered(offer));
+        self.news = Some(news);
+    }
+
+    /// Whether the card should come up by itself: once for each version, and not over other news.
+    fn offer_is_new(&self) -> bool {
+        self.news.is_none() && self.update.is_none() && self.available.as_ref().is_some_and(|o| !news::was_seen(&self.sh.dir, &o.version))
+    }
+
+    /// The user closed the card, or went on with it: it need not come up for this version again.
+    fn close_news(&mut self) {
+        match self.news.take().map(|n| n.offer) {
+            Some(None) => news::confirm(&self.sh.dir),
+            Some(Some((version, true))) => news::seen(&self.sh.dir, &version),
+            _ => {}
+        }
+    }
+
+    /// Downloads and installs the version on offer.
+    fn install(&mut self, target: &Target) {
+        if self.news.as_ref().is_some_and(|n| n.offer.is_some()) {
+            self.close_news();
+        }
+        if let Some(offer) = self.available.as_ref().filter(|_| self.update.is_none()) {
+            self.update = Some(update::Dialog::new(target, &self.window, &self.sh, &offer.version));
         }
     }
 
@@ -1353,6 +1399,11 @@ impl App {
                 self.awake.iter().for_each(|&i| self.poll(i));
                 self.yt.tick();
                 self.ask_to_pin();
+                // A new user picks the services first.
+                if self.onboarding_view.is_none() && self.sh.settings.borrow().updates && self.checks.due(SystemTime::now()) {
+                    let proxy = self.sh.proxy.clone();
+                    std::thread::spawn(move || run_update(&proxy, false));
+                }
             }
             Ev::Dock(id) if id == "move" => self.moving = true,
             Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
@@ -1436,11 +1487,20 @@ impl App {
                 }
             }
             Ev::Quit => self.quit = true,
-            Ev::UpdateFound(v) => {
-                if self.update.is_none() {
-                    self.update = Some(update::Dialog::new(target, &self.window, &self.sh, &v));
+            Ev::UpdateFound(offer, asked) => {
+                let known = self.available.replace(offer).map(|o| o.version);
+                let _ = self.dock.evaluate_script("setUpdate(true)");
+                self.render_settings(None);
+                // Without its text the card is not kept as seen, so `known` keeps it from coming back.
+                let other = known != self.available.as_ref().map(|o| o.version.clone());
+                if other && self.news.as_ref().is_some_and(|n| n.offer.is_some()) {
+                    self.news = None; // an even newer version
+                }
+                if (asked && self.news.is_none() && self.update.is_none()) || (other && self.offer_is_new()) {
+                    self.open_offer(target);
                 }
             }
+            Ev::UpdateUnknown => self.checks.failed(),
             Ev::UpdateDialog(cmd) => match cmd.as_str() {
                 "later" => self.update = None,
                 "drag" => {
@@ -1525,8 +1585,14 @@ impl App {
             }
             Ev::News(msg) => {
                 if msg == "close" {
-                    self.news = None;
-                    news::confirm(&self.sh.dir);
+                    let after_update = self.news.as_ref().is_some_and(|n| n.offer.is_none());
+                    self.close_news();
+                    // An offer that had to wait for this card.
+                    if after_update && self.offer_is_new() {
+                        self.open_offer(target);
+                    }
+                } else if msg == "update" {
+                    self.install(target);
                 } else if let Some(n) = &mut self.news {
                     n.height = msg.strip_prefix("height:").and_then(|h| h.parse().ok());
                     self.place_news();
@@ -1635,34 +1701,32 @@ fn dev_log(dir: &Path, line: &str) {
     }
 }
 
-/// Asks GitHub for a newer Screenhall (at most once a day unless `force`, the settings button) and
-/// offers to install it. The setup or the new portable exe starts Screenhall again.
-fn run_update(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
+/// Asks GitHub for a newer Screenhall. `asked`: the user wants to know now, so the settings page gets
+/// an answer in any case.
+fn run_update(proxy: &EventLoopProxy<Ev>, asked: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    // The check at start and the settings button must not download into the same file at once.
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::SeqCst) {
-        if force {
+        if asked {
             let _ = proxy.send_event(Ev::UpdateStatus("Already checking for updates.".into()));
         }
         return;
     }
-    run_update_once(dir, proxy, force);
-    RUNNING.store(false, Ordering::SeqCst);
-}
-
-fn run_update_once(dir: &Path, proxy: &EventLoopProxy<Ev>, force: bool) {
-    let status = match update::check(dir, force) {
-        Ok(Some(v)) => {
-            let _ = proxy.send_event(Ev::UpdateFound(v.clone()));
-            format!("Screenhall {v} is available.")
+    let status = match update::check() {
+        Ok(Some(offer)) => {
+            let _ = proxy.send_event(Ev::UpdateFound(offer, asked));
+            String::new()
         }
         Ok(None) => format!("Screenhall {} is up to date.", update::CURRENT),
-        Err(e) => e,
+        Err(e) => {
+            let _ = proxy.send_event(Ev::UpdateUnknown);
+            e
+        }
     };
-    if force {
+    if asked {
         let _ = proxy.send_event(Ev::UpdateStatus(status));
     }
+    RUNNING.store(false, Ordering::SeqCst);
 }
 
 /// Sends an event again and again until the app is gone.
@@ -1750,8 +1814,6 @@ fn main() {
     if let Some(update) = news.filter(|_| !first) {
         app.news = Some(news::News::new(&event_loop, &app.window, &app.sh, &update));
     }
-    let (dir, p) = (app.sh.dir.clone(), proxy.clone());
-    std::thread::spawn(move || run_update(&dir, &p, false));
     every(Duration::from_millis(50), proxy.clone(), || Ev::Mouse);
     every(Duration::from_secs(5), proxy, || Ev::Tick);
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::arrive::{self, Signal};
 use crate::setup::{self, Swap};
@@ -26,7 +26,6 @@ const TITLE: &str = "Screenhall";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DAY: u64 = 24 * 60 * 60;
 const DOWNLOAD: &str = "Download failed";
 
 fn curl_exe() -> Command {
@@ -63,24 +62,55 @@ fn newer(latest: &str, current: &str) -> bool {
     parse(latest) > parse(current)
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+/// A newer released version.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub version: String,
+    /// Its CHANGELOG.md, empty if that could not be read.
+    pub changelog: String,
 }
 
-/// A newer released version, if there is one. Without `force` it asks GitHub at most once a day
-/// (the time of the last check is kept in `<data>\update-check`).
-pub fn check(data: &Path, force: bool) -> Result<Option<String>, String> {
-    let stamp = data.join("update-check");
-    let last = std::fs::read_to_string(&stamp).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-    if !force && now().saturating_sub(last) < DAY {
+/// Asks GitHub for a newer released version.
+pub fn check() -> Result<Option<Offer>, String> {
+    let latest = tag_from_headers(&curl(&["-I", "-m", "30", &format!("{REPO}/releases/latest")])?).ok_or("No release found")?;
+    if !newer(&latest, CURRENT) {
         return Ok(None);
     }
-    let latest = tag_from_headers(&curl(&["-I", "-m", "30", &format!("{REPO}/releases/latest")])?).ok_or("No release found")?;
-    let _ = std::fs::write(&stamp, now().to_string());
-    Ok(newer(&latest, CURRENT).then_some(latest))
+    let changelog = curl(&["-fL", "-m", "30", "--max-filesize", "1000000", &format!("{REPO}/raw/v{latest}/CHANGELOG.md")]).unwrap_or_default();
+    Ok(Some(Offer { version: latest, changelog }))
 }
 
-/// The window that offers a new version, in Screenhall's own look, centred on its window.
+/// When Screenhall looks for a new version by itself: at the start and every few hours after it.
+pub struct Schedule {
+    last: Option<SystemTime>,
+    pause: Duration,
+}
+
+impl Schedule {
+    const PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
+    /// After a failed check, for example without a network right after the PC started.
+    const RETRY: Duration = Duration::from_secs(15 * 60);
+
+    pub fn new() -> Schedule {
+        Schedule { last: None, pause: Self::PAUSE }
+    }
+
+    /// Whether it is time to look; if so, the next pause begins. Goes by the clock of the PC, which
+    /// goes on in standby. A clock set back must not stop the checks.
+    pub fn due(&mut self, now: SystemTime) -> bool {
+        let due = self.last.is_none_or(|last| now.duration_since(last).map_or(true, |gone| gone >= self.pause));
+        if due {
+            *self = Schedule { last: Some(now), pause: Self::PAUSE };
+        }
+        due
+    }
+
+    pub fn failed(&mut self) {
+        self.pause = Self::RETRY;
+    }
+}
+
+/// The window that downloads a new version, in Screenhall's own look, centred on its window.
 pub struct Dialog {
     pub window: Window,
     view: WebView,
@@ -104,7 +134,7 @@ impl Dialog {
             .build(target)
             .expect("create update window");
         setup::round(&window);
-        let info = serde_json::json!({ "mode": "offer", "version": version, "current": CURRENT });
+        let info = serde_json::json!({ "mode": "download", "version": version });
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
@@ -326,6 +356,20 @@ mod tests {
         replace(&exe, &new).unwrap();
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn looks_at_the_start_and_then_every_few_hours() {
+        let start = SystemTime::now();
+        let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        let mut s = Schedule::new();
+        assert!(s.due(at(0)));
+        assert!(!s.due(at(0)) && !s.due(at(359)));
+        assert!(s.due(at(360)));
+        s.failed();
+        assert!(!s.due(at(374)) && s.due(at(375)), "sooner after a failure");
+        assert!(!s.due(at(400)), "but only once");
+        assert!(s.due(at(10)), "a clock set back");
     }
 
     #[test]
