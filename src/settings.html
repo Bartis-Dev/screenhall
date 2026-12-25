@@ -157,8 +157,7 @@
   function general() {
     const s = state.settings;
     return [
-      // A new version waits: first what the dot on the dock's gear is about.
-      ...(state.available ? [updates()] : []),
+      updates(),
       section("Performance", card(
         row("Hardware acceleration", "Off moves video decoding and drawing to the processor. 4K may then not be available.", toggle("gpu", "Hardware acceleration", s.gpu, set(s, "gpu"))),
         s.gpu !== state.gpu ? row("Restart needed", "The change takes effect when Screenhall starts again.", button("restart", "Restart now", () => send({ cmd: "restart" }))) : null)),
@@ -175,7 +174,6 @@
       section("Windows", card(...[["startmenu", "Show in Start menu", "Find Screenhall in Windows search and pin it"], ["autostart", "Start with Windows", "Opens Screenhall when you sign in"]].map(
         ([kind, text, hint]) => row(text, hint, toggle(kind, text, state.shell[kind], (on) => { error = ""; send({ cmd: "shortcut", kind, on }); })))),
         h("p.note", {}, "Both entries point at this screenhall.exe. Moved the exe? Switch them off and on again.")),
-      ...(state.available ? [] : [updates()]),
     ];
   }
 
