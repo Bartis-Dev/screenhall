@@ -76,6 +76,12 @@ fn work_area(m: HMONITOR) -> RECT {
     info.rcWork
 }
 
+/// The free part of the screen the window is on: left, top, right, bottom.
+pub fn screen(w: &Window) -> [i32; 4] {
+    let r = work_area(unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONEAREST) });
+    [r.left, r.top, r.right, r.bottom]
+}
+
 /// Screenhall's window content in screen pixels.
 pub fn client(main: &Window) -> RECT {
     let p = main.inner_position().unwrap_or_default();

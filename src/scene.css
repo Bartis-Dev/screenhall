@@ -1,0 +1,42 @@
+/* The scene of the installer, the update window and the way from them into the app: a lamp of white
+   light over the logo. Pages get it at their SCENE marker, after theme.css. */
+.btn { height: 44px; min-width: 104px; padding: 0 24px; border: 0; border-radius: var(--radius-sm); font: 600 14px/20px var(--font); background: var(--surface-2); color: var(--text); cursor: pointer; transition: background var(--ease); }
+.btn:hover { background: var(--hover); }
+.btn.main { background: var(--accent); color: var(--on-accent); }
+.btn.main:hover { background: var(--accent-hover); }
+.btn.main:active { background: var(--accent-active); }
+.btn.main:disabled { background: var(--surface-2); color: var(--text-dim); cursor: default; }
+.btn.quiet { background: none; color: var(--text-dim); font-weight: 400; }
+.btn.quiet:hover { background: var(--surface); color: var(--text); }
+/* The lamp: progress while something loads, the handle of the dock afterwards. */
+.lamp { position: absolute; left: 50%; width: 240px; height: 4px; margin-left: -120px; border-radius: 2px; background: rgba(255,255,255,.16); }
+.lamp i { position: absolute; inset: 0; border-radius: 2px; background: #fff; box-shadow: 0 2px 12px rgba(255,255,255,.45); transform-origin: 50% 50%; }
+/* Light without edges: brightness falls off with the angle (a wide halo and a bright core) and with
+   the distance. The cones start above the lamp, so that they are as wide as it where they pass it. */
+.light { position: absolute; left: 0; right: 0; pointer-events: none; }
+.light { background: conic-gradient(from 180deg at 50% 0, rgba(222,228,240,0.420) 0deg, rgba(222,228,240,0.404) 5.2deg, rgba(222,228,240,0.358) 10.5deg, rgba(222,228,240,0.290) 15.8deg, rgba(222,228,240,0.210) 21deg, rgba(222,228,240,0.130) 26.2deg, rgba(222,228,240,0.062) 31.5deg, rgba(222,228,240,0.016) 36.8deg, rgba(222,228,240,0.000) 42deg, rgba(222,228,240,0.000) 318deg, rgba(222,228,240,0.016) 323.2deg, rgba(222,228,240,0.062) 328.5deg, rgba(222,228,240,0.130) 333.8deg, rgba(222,228,240,0.210) 339deg, rgba(222,228,240,0.290) 344.2deg, rgba(222,228,240,0.358) 349.5deg, rgba(222,228,240,0.404) 354.8deg, rgba(222,228,240,0.420) 360deg), conic-gradient(from 180deg at 50% 0, rgba(222,228,240,0.160) 0deg, rgba(222,228,240,0.154) 8.2deg, rgba(222,228,240,0.137) 16.5deg, rgba(222,228,240,0.111) 24.8deg, rgba(222,228,240,0.080) 33deg, rgba(222,228,240,0.049) 41.2deg, rgba(222,228,240,0.023) 49.5deg, rgba(222,228,240,0.006) 57.8deg, rgba(222,228,240,0.000) 66deg, rgba(222,228,240,0.000) 294deg, rgba(222,228,240,0.006) 302.2deg, rgba(222,228,240,0.023) 310.5deg, rgba(222,228,240,0.049) 318.8deg, rgba(222,228,240,0.080) 327deg, rgba(222,228,240,0.111) 335.2deg, rgba(222,228,240,0.137) 343.5deg, rgba(222,228,240,0.154) 351.8deg, rgba(222,228,240,0.160) 360deg); -webkit-mask: linear-gradient(transparent 63px, #000 65px, rgba(0,0,0,.66) 44%, rgba(0,0,0,.34) 68%, rgba(0,0,0,.1) 88%, transparent); mask: linear-gradient(transparent 63px, #000 65px, rgba(0,0,0,.66) 44%, rgba(0,0,0,.34) 68%, rgba(0,0,0,.1) 88%, transparent); }
+/* The same scene in two sizes: big 640x440 (installer), small 480x320 (update). */
+.scene { position: absolute; text-align: center; font: var(--body); }
+.scene.big { width: 640px; height: 440px; }
+.scene.small { width: 480px; height: 320px; }
+.scene > * { position: absolute; margin: 0; }
+.scene .lamp { top: 16px; }
+.scene h1, .scene p, .scene .row { left: 32px; right: 32px; }
+.scene h1 { color: var(--text); }
+.scene p { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.scene .row { display: flex; justify-content: center; gap: 8px; }
+.scene .logo { left: 50%; }
+.scene .logo svg { display: block; width: 100%; height: auto; }
+.big .light { top: -44px; height: 284px; }
+.big .lamp { margin-left: -120px; }
+.big .logo { top: 64px; width: 128px; margin-left: -64px; }
+.big h1 { top: 224px; font: var(--title); }
+.big p { top: 268px; }
+.big .row { top: 320px; }
+.big .opt { top: 376px; gap: 24px; font: var(--small); }
+.small .light { top: -44px; height: 216px; }
+.small .lamp { width: 200px; margin-left: -100px; }
+.small .logo { top: 48px; width: 88px; margin-left: -44px; }
+.small h1 { top: 160px; font: var(--subtitle); }
+.small p { top: 192px; }
+.small .row { top: 248px; }

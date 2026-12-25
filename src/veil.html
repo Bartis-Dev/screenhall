@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Screenhall</title>
+<!--THEME-->
+<!--SCENE-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  #veil { position: fixed; inset: 0; background: var(--bg); overflow: hidden; }
+</style>
+<body>
+<div id="veil"><div class="scene"><div class="light"></div><div class="lamp"><i></i></div><div class="logo"><!--LOGO--></div><h1></h1><p></p></div></div>
+<script>
+  // The scene of the window that updated Screenhall: { x, y, big, title, text, handle: [x, y], upright }.
+  // `handle` is the middle of the dock's handle, `upright` whether it stands at the side.
+  const from = /*FROM*/ {};
+  const veil = document.getElementById("veil"), q = (s) => veil.querySelector(s), out = "cubic-bezier(.16,1,.3,1)";
+  const send = (cmd) => window.ipc.postMessage(cmd);
+  const run = (el, frames, duration, delay = 0, easing = out) => el.animate(frames, { duration, delay, easing, fill: "both" });
+  q(".scene").classList.add(from.big ? "big" : "small");
+  Object.assign(q(".scene").style, { left: from.x + "px", top: from.y + "px" });
+  q("h1").textContent = from.title;
+  q("p").textContent = from.text;
+  // Called by Screenhall once that window is gone: the lamp becomes the handle of the dock.
+  window.arrive = () => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return send("done");
+    const lamp = q(".lamp"), r = lamp.getBoundingClientRect();
+    const x = from.handle[0] - r.left - r.width / 2, y = from.handle[1] - r.top - r.height / 2;
+    [q("h1"), q("p")].forEach((el) => run(el, [{ opacity: 1 }, { opacity: 0 }], 180, 120, "ease"));
+    run(q(".logo"), [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-24px) scale(.9)" }], 320, 180, "ease-in");
+    run(q(".light"), [{ opacity: 1 }, { opacity: 0 }], 420, 240, "ease");
+    lamp.style.background = "none";
+    run(lamp, [{ transform: "none" }, { transform: `translate(${x}px, ${y}px) rotate(${from.upright ? 90 : 0}deg) scaleX(${96 / r.width})` }], 620, 240);
+    run(veil, [{ opacity: 1 }, { opacity: 0 }], 320, 860, "ease");
+    setTimeout(() => send("done"), 1200);
+  };
+  let told = false;
+  const tell = () => { if (!told) { told = true; send("painted"); } };
+  requestAnimationFrame(() => requestAnimationFrame(tell));
+  setTimeout(tell, 500);
+</script>
+</html>

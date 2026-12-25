@@ -3,11 +3,14 @@
 // What still plays when the user switches goes into a small window (float.rs); a service that
 // does not play is suspended (TrySuspend). YouTube brings its own tabs and windows (youtube.rs).
 
+mod arrive;
 mod float;
 mod icons;
 mod instance;
 mod model;
 mod news;
+mod pin;
+mod setup;
 mod shortcut;
 mod still;
 mod update;
@@ -49,11 +52,16 @@ const DOCK_HTML: &str = include_str!("dock.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
 const ONBOARDING_HTML: &str = include_str!("onboarding.html");
 const THEME_CSS: &str = include_str!("theme.css");
+const SCENE_CSS: &str = include_str!("scene.css");
+const LOGO: &str = include_str!("../assets/logo.svg");
 const TIP_JS: &str = include_str!("tip.js");
 
-/// A page with the shared design tokens and tooltips at its THEME marker.
+/// A page with the shared design tokens and tooltips at its THEME marker, the installer's scene and
+/// buttons at SCENE and the logo at LOGO.
 pub fn themed(html: &str) -> String {
     html.replacen("<!--THEME-->", &format!("<style>{THEME_CSS}</style><script>{TIP_JS}</script>"), 1)
+        .replacen("<!--SCENE-->", &format!("<style>{SCENE_CSS}</style>"), 1)
+        .replacen("<!--LOGO-->", LOGO, 1)
 }
 /// Set for the process that takes over on "Restart now": wait until this one is gone.
 const WAIT_PID: &str = "SCREENHALL_WAIT_PID";
@@ -141,7 +149,14 @@ enum Ev {
     UpdateDialog(String),
     /// Downloading or starting the new version failed.
     UpdateFailed(String),
-    UpdateProgress(u8),
+    /// The percent downloaded; None if the size is not known.
+    UpdateProgress(Option<u8>),
+    /// The new version is downloaded.
+    UpdateStaged(update::Staged),
+    /// The window that started this Screenhall is gone: its scene may turn into the app.
+    Arrive,
+    /// From the veil after an update: "painted" or "done".
+    Veil(String),
     /// An update was started: save and quit.
     Quit,
 }
@@ -183,6 +198,8 @@ enum SettingsCmd {
 enum OnboardingCmd {
     /// Empty for "Skip".
     Done { services: Vec<String> },
+    /// The scene of the installer that started Screenhall is on screen.
+    Painted,
 }
 
 /// What every part of the app needs to create WebViews.
@@ -236,6 +253,11 @@ struct App {
     mini: Option<Mini>,
     /// What the last update brought, from the first start after it until the user closes it.
     news: Option<news::News>,
+    /// The installer or update window that started this Screenhall, until its scene is gone.
+    from: Option<arrive::Arrive>,
+    veil: Option<arrive::Veil>,
+    /// "Pin to taskbar" from the installer, until Windows has the answer.
+    pin: Option<pin::Pin>,
     /// A browse page kept quiet because something else plays.
     muted: Option<usize>,
     session: Session,
@@ -384,8 +406,9 @@ fn hook(wv: &WebView, src: Src, proxy: &EventLoopProxy<Ev>) {
 }
 
 impl App {
-    fn new(target: &Target, sh: Rc<Shared>) -> App {
+    fn new(target: &Target, sh: Rc<Shared>, from: Option<arrive::Arrive>) -> App {
         let session: Session = model::load_json(&sh.dir.join("session.json"));
+        let pin = pin::Pin::new(&sh.dir);
         let mut wb = WindowBuilder::new()
             .with_title("Screenhall")
             .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
@@ -399,7 +422,16 @@ impl App {
             Some([_, _, w, h]) => wb.with_inner_size(LogicalSize::new(w, h)),
             None => wb.with_inner_size(LogicalSize::new(1280.0, 760.0)),
         };
-        let window = wb.build(target).expect("create window");
+        // Shown once it is in its place, so that it does not jump.
+        let window = wb.with_visible(false).build(target).expect("create window");
+        // The first window opens around the installer it comes from.
+        if let Some(from) = from.as_ref().filter(|_| session.window.is_none() && !session.maximized) {
+            let (outer, inner, f) = (window.outer_size(), window.inner_size(), window.scale_factor());
+            let frame = (outer.width - inner.width) as i32 / 2;
+            let (x, y) = from.around((outer.width as i32, outer.height as i32), outer.height as i32 - inner.height as i32 - 2 * frame, f, float::screen(&window));
+            window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+        }
+        window.set_visible(true);
         let window = Rc::new(window);
         // A window of its own: a transparent WebView inside the main window would show the
         // window's background, not the service's WebView behind it.
@@ -468,6 +500,9 @@ impl App {
             pip: None,
             mini: None,
             news: None,
+            from,
+            veil: None,
+            pin,
             muted: None,
             session,
             gpu,
@@ -853,9 +888,21 @@ impl App {
         self.place_news();
     }
 
+    /// Windows only allows it to the app in front.
+    fn ask_to_pin(&mut self) {
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if self.onboarding_view.is_some() || self.veil.is_some() || front.0 as isize != self.window.hwnd() {
+            return;
+        }
+        if self.pin.as_mut().is_some_and(pin::Pin::go_on) {
+            self.pin = None;
+        }
+    }
+
     /// The card with the news in its corner, off the other small windows and in Screenhall's window.
     fn place_news(&self) {
-        let Some(n) = &self.news else { return };
+        // Not before the scene of an update has gone.
+        let Some(n) = self.news.as_ref().filter(|_| self.veil.is_none()) else { return };
         n.place(&self.window, self.sh.settings.borrow().dock.edge);
         for other in self.pip.iter().map(|p| &p.window).chain(self.mini.iter().map(|m| &m.window)) {
             float::stack(&n.window, other);
@@ -906,6 +953,9 @@ impl App {
         for w in self.inner_small() {
             float::follow(w, &self.window, dx, dy);
         }
+        if let Some(v) = &self.veil {
+            v.place(&self.window);
+        }
         self.place_dock();
     }
 
@@ -916,6 +966,9 @@ impl App {
                 float::follow(w, &self.window, 0, 0);
             }
             self.place_news();
+            if let Some(v) = &self.veil {
+                v.place(&self.window);
+            }
             for (i, wv) in self.views.iter().enumerate() {
                 let floats = self.pip.as_ref().is_some_and(|p| p.src == Src::Service(i));
                 if let Some(wv) = wv.as_ref().filter(|_| !floats) {
@@ -1090,13 +1143,29 @@ impl App {
         let _ = unsafe { SetWindowPos(HWND(self.dock_window.hwnd() as _), None, origin.x + x, origin.y + y, w, h, flags) };
     }
 
+    /// Covers the window with the scene of the update window that started this Screenhall.
+    fn open_veil(&mut self, target: &Target) {
+        let Some(from) = &self.from else { return };
+        let (place, size) = (self.sh.settings.borrow().dock, logical_size(&self.window));
+        let [x, y, w, h] = place.rect(HANDLE.width, HANDLE.height, size.width, size.height);
+        // The handle lies 8 pixels off the edge and is 5 thick, see dock.html.
+        let handle = match place.edge {
+            Edge::Top => [x + w / 2.0, 10.5],
+            Edge::Bottom => [x + w / 2.0, size.height - 10.5],
+            Edge::Left => [10.5, y + h / 2.0],
+            Edge::Right => [size.width - 10.5, y + h / 2.0],
+        };
+        self.veil = arrive::Veil::new(target, &self.window, &self.sh, from, handle, place.edge);
+    }
+
     /// The first start: the user picks the services for the dock.
     fn open_onboarding(&mut self) {
         let p = self.sh.proxy.clone();
         let services = script_json(&describe(0..SERVICES.len()));
+        let from = self.from.as_ref().map_or("null".into(), |f| script_json(&f.scene(&self.window)));
         let wv = WebViewBuilder::new_with_web_context(&mut self.sh.ctx.borrow_mut())
             .with_additional_browser_args(&self.sh.args)
-            .with_html(themed(ONBOARDING_HTML).replace("/*SERVICES*/ []", &services))
+            .with_html(themed(ONBOARDING_HTML).replace("/*SERVICES*/ []", &services).replace("/*FROM*/ null", &from))
             .with_background_color(BG)
             .with_bounds(fill(&self.window))
             .with_ipc_handler(move |req| {
@@ -1283,6 +1352,7 @@ impl App {
             Ev::Tick => {
                 self.awake.iter().for_each(|&i| self.poll(i));
                 self.yt.tick();
+                self.ask_to_pin();
             }
             Ev::Dock(id) if id == "move" => self.moving = true,
             Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
@@ -1341,12 +1411,21 @@ impl App {
             }
             // A second click may arrive after the page has gone.
             Ev::Onboarding(body) if self.page == Some(Page::Onboarding) => {
-                if let Ok(OnboardingCmd::Done { services }) = serde_json::from_str(&body) {
-                    let mut settings = self.sh.settings.borrow().clone();
-                    settings.pick(&services);
-                    self.change_settings(settings);
-                    let first = self.last_page();
-                    self.go(target, first);
+                match serde_json::from_str(&body) {
+                    Ok(OnboardingCmd::Done { services }) => {
+                        let mut settings = self.sh.settings.borrow().clone();
+                        settings.pick(&services);
+                        self.change_settings(settings);
+                        let first = self.last_page();
+                        self.go(target, first);
+                        self.ask_to_pin();
+                    }
+                    Ok(OnboardingCmd::Painted) => {
+                        if let Some(from) = &self.from {
+                            from.painted(&self.sh);
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
             Ev::Onboarding(_) => {}
@@ -1378,8 +1457,8 @@ impl App {
                             let staged = update::download(&v, shown, &cancel);
                             // A cancel that came too late for the download still stops the restart.
                             let staged = staged.and_then(|s| if cancel.load(std::sync::atomic::Ordering::Relaxed) { Err("Cancelled".into()) } else { Ok(s) });
-                            let _ = p.send_event(match staged.and_then(update::Staged::launch) {
-                                Ok(()) => Ev::Quit,
+                            let _ = p.send_event(match staged {
+                                Ok(staged) => Ev::UpdateStaged(staged),
                                 Err(e) => Ev::UpdateFailed(e),
                             });
                         });
@@ -1397,11 +1476,48 @@ impl App {
                     d.progress(percent);
                 }
             }
-            Ev::UpdateFailed(e) => {
+            Ev::UpdateStaged(staged) => {
+                // Closing the window meanwhile stops the update as well.
                 if let Some(d) = &self.update {
-                    d.failed(&e);
+                    d.installing();
+                    let (at, p) = (d.window.outer_position().map(|p| [p.x, p.y]).unwrap_or_default(), self.sh.proxy.clone());
+                    std::thread::spawn(move || {
+                        let _ = p.send_event(match staged.hand_over(at) {
+                            Ok(()) => Ev::Quit,
+                            Err(e) => Ev::UpdateFailed(e),
+                        });
+                    });
                 }
             }
+            Ev::UpdateFailed(e) => {
+                note(&self.sh.dir, &format!("update: {e}"));
+                if let Some(d) = &self.update {
+                    d.failed(update::advice(&e));
+                }
+            }
+            Ev::Arrive => {
+                self.window.set_focus();
+                if let Some(wv) = self.onboarding_view.as_ref().filter(|_| self.from.take().is_some()) {
+                    let _ = wv.evaluate_script("arrive()");
+                    let _ = wv.focus();
+                }
+                if let Some(v) = &self.veil {
+                    v.arrive();
+                }
+            }
+            Ev::Veil(msg) => match msg.as_str() {
+                "painted" => {
+                    if let Some(from) = self.from.take() {
+                        from.painted(&self.sh);
+                    }
+                }
+                "done" => {
+                    self.veil = None;
+                    self.place_news();
+                    self.ask_to_pin();
+                }
+                _ => {}
+            },
             Ev::Mini(body) => {
                 if let Ok(msg) = serde_json::from_str(&body) {
                     self.mini_cmd(target, msg);
@@ -1560,16 +1676,21 @@ fn every(pause: Duration, proxy: EventLoopProxy<Ev>, ev: fn() -> Ev) {
 
 /// "Restart now" starts the new process while the old one is still quitting.
 fn wait_for_old() {
+    let Some(pid) = std::env::var(WAIT_PID).ok().and_then(|p| p.parse::<u32>().ok()) else { return };
+    wait_for(pid, Duration::from_secs(10));
+    // Child processes inherit the environment; they must not wait again.
+    unsafe { std::env::remove_var(WAIT_PID) };
+}
+
+/// Waits until a process has ended.
+fn wait_for(pid: u32, time: Duration) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let Some(pid) = std::env::var(WAIT_PID).ok().and_then(|p| p.parse::<u32>().ok()) else { return };
     unsafe {
         if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(h, 10_000);
+            WaitForSingleObject(h, time.as_millis() as u32);
             let _ = CloseHandle(h);
         }
-        // Child processes inherit the environment; they must not wait again.
-        std::env::remove_var(WAIT_PID);
     }
 }
 
@@ -1587,6 +1708,8 @@ fn browser_args(gpu: bool) -> String {
 }
 
 fn main() {
+    setup::main();
+    shortcut::introduce();
     wait_for_old();
     update::after_update();
     let dir = model::data_dir();
@@ -1601,6 +1724,10 @@ fn main() {
         return;
     }
 
+    let from = arrive::Arrive::take();
+    if from.as_ref().is_some_and(|f| f.pin) {
+        pin::wish(&dir);
+    }
     let news = news::pending(&dir);
     let settings = model::load_json::<Settings>(&dir.join("settings.json")).sanitized();
     let shared = Rc::new(Shared {
@@ -1610,8 +1737,11 @@ fn main() {
         dir,
         settings: RefCell::new(settings),
     });
-    let mut app = App::new(&event_loop, shared);
+    let mut app = App::new(&event_loop, shared, from);
     let first = model::first_start(&app.sh.dir, &app.session);
+    if !first {
+        app.open_veil(&event_loop);
+    }
     match app.last_page() {
         _ if first => app.open_onboarding(),
         Page::Settings => app.open_settings(&event_loop, None),
@@ -1680,18 +1810,21 @@ mod tests {
     #[test]
     fn onboarding_answers_parse() {
         for (body, want) in [(r#"{"cmd":"done","services":["spotify"]}"#, &["spotify"][..]), (r#"{"cmd":"done","services":[]}"#, &[])] {
-            let super::OnboardingCmd::Done { services } = serde_json::from_str(body).unwrap();
+            let Ok(super::OnboardingCmd::Done { services }) = serde_json::from_str(body) else { panic!("{body}") };
             assert_eq!(services, want);
         }
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"painted"}"#), Ok(super::OnboardingCmd::Painted)));
     }
 
     #[test]
     fn placeholders_are_filled() {
         assert!(super::media_script(0).contains(r#""id":"netflix""#));
         assert!(super::DOCK_HTML.contains("/*SERVICES*/ []"));
-        assert!(super::ONBOARDING_HTML.contains("/*SERVICES*/ []"));
-        for html in [super::DOCK_HTML, super::SETTINGS_HTML, super::ONBOARDING_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::update::DIALOG_HTML, crate::youtube::BAR_HTML] {
-            assert!(super::themed(html).contains("--accent: #7c8cff"), "a page without the THEME marker");
+        assert!(super::ONBOARDING_HTML.contains("/*SERVICES*/ []") && super::ONBOARDING_HTML.contains("/*FROM*/ null"));
+        assert!(crate::arrive::VEIL_HTML.contains("/*FROM*/ {}") && crate::setup::SETUP_HTML.contains("/*INFO*/ {}"));
+        for html in [super::DOCK_HTML, super::SETTINGS_HTML, super::ONBOARDING_HTML, crate::float::MINI_HTML, crate::news::NEWS_HTML, crate::setup::SETUP_HTML, crate::arrive::VEIL_HTML, crate::youtube::BAR_HTML] {
+            assert!(super::themed(html).contains("--accent: #6b9ce0"), "a page without the THEME marker");
+            assert!(!["SCENE", "LOGO"].iter().any(|m| super::themed(html).contains(&format!("<!--{m}-->"))), "a marker nobody fills");
         }
     }
 }

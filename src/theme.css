@@ -9,17 +9,23 @@
   --text: #f4f4f5;
   --text-dim: #a1a1aa;
   --text-faint: #71717a;
-  /* The violet of the logo, the one accent. */
-  --accent: #7c8cff;
-  --accent-hover: #96a3ff;
-  --accent-active: #6877f0;
-  --on-accent: #0c0d1f;
+  /* The blue of the logo, the one accent. */
+  --accent: #6b9ce0;
+  --accent-hover: #86b0ea;
+  --accent-active: #5789d0;
+  --on-accent: #0a1424;
   --error: #f87171;
   --error-text: #fca5a5;
   --radius: 12px;
   --radius-sm: 8px;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --ease: 140ms ease;
+  --display: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --title: 600 28px/36px var(--display);
+  --subtitle: 600 20px/28px var(--display);
+  --body: 400 15px/24px var(--font);
+  --label: 400 14px/20px var(--font);
+  --small: 400 13px/20px var(--font);
 }
 @media (prefers-reduced-motion: reduce) { :root { --ease: 0ms linear; } }
 
