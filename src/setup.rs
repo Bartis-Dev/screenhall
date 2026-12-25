@@ -5,7 +5,7 @@
 //! old Screenhall starts the window with `--swap` (see `Staged::hand_over`).
 
 use crate::arrive::{self, Arrive, Signal};
-use crate::{BG, fill, pin, script_json, themed};
+use crate::{BG, fill, model, pin, script_json, themed};
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,7 @@ enum Job {
 struct Wish {
     desktop: bool,
     pin: bool,
+    updates: bool,
 }
 
 #[derive(Debug)]
@@ -112,7 +113,7 @@ fn run(job: Job) -> ! {
     window.set_visible(true);
 
     let info = match &job {
-        Job::Install(_, installed) => serde_json::json!({ "mode": "install", "installed": installed, "pin": pin::supported() }),
+        Job::Install(_, installed) => serde_json::json!({ "mode": "install", "installed": installed, "pin": pin::supported(), "updates": model::load_settings(&model::data_dir()).updates }),
         Job::Swap(s) => serde_json::json!({ "mode": "swap", "version": s.version }),
     };
     let mut ctx = WebContext::new(Some(dir.join("webview")));
@@ -210,7 +211,7 @@ fn run(job: Job) -> ! {
                     Job::Swap(s) => vec![arrive::folder(s.pid)],
                     Job::Install(..) => Vec::new(), // the user's own download
                 };
-                let from = Arrive { pid, at, big, title, text: text.into(), pin: wish.pin, leftovers };
+                let from = Arrive { pid, at, big, title, text: text.into(), pin: wish.pin, updates: big.then_some(wish.updates), leftovers };
                 window.set_always_on_top(true);
                 // The new Screenhall may take the keyboard.
                 let _ = unsafe { AllowSetForegroundWindow(u32::MAX) };
@@ -391,7 +392,7 @@ mod tests {
     #[test]
     fn passes_the_choices_on() {
         let line = |wish: Wish, folder: Option<&Path>| format!("{:?}", install_command(Path::new("s.exe"), Path::new("p.txt"), &wish, folder));
-        let both = line(Wish { desktop: true, pin: true }, Some(Path::new(r"D:\My Apps\Screenhall")));
+        let both = line(Wish { desktop: true, ..Default::default() }, Some(Path::new(r"D:\My Apps\Screenhall")));
         assert!(both.contains("/TASKS=desktopicon") && both.contains(r#"/DIR="D:\My Apps\Screenhall""#), "{both}");
         let none = line(Wish::default(), None);
         assert!(none.contains("/TASKS=") && !none.contains("desktopicon") && !none.contains("/DIR"), "{none}");
@@ -400,7 +401,7 @@ mod tests {
 
     #[test]
     fn the_page_sends_what_we_read() {
-        assert_eq!(serde_json::from_str::<Wish>(r#"{"desktop":true,"pin":false}"#).unwrap(), Wish { desktop: true, pin: false });
+        assert_eq!(serde_json::from_str::<Wish>(r#"{"desktop":true,"pin":false,"updates":true}"#).unwrap(), Wish { desktop: true, pin: false, updates: true });
     }
 
     #[test]

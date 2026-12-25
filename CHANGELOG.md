@@ -9,7 +9,7 @@ Before a release, whoever publishes it (Dave or Bartis) agrees to its section: s
 
 ## 0.1.15
 - Screenhall tells you about a new version, and what it brings, before you update
-- Settings: turn the automatic search for updates off
+- The automatic search for updates can be turned off in the installer and the settings
 
 ## 0.1.14
 - The installer and the update window have a new look and lead straight into Screenhall

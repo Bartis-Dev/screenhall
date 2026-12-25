@@ -479,6 +479,37 @@ pub fn first_start(data: &Path, session: &Session) -> bool {
     session.service.is_empty() && !data.join("settings.json").exists()
 }
 
+/// Written by the installer for a new user who does not want the search for updates. A `settings.json`
+/// would tell `first_start` that this is not a new user, so the wish waits here until there is one.
+const UPDATES_OFF: &str = "updates-off";
+
+pub fn load_settings(data: &Path) -> Settings {
+    let file = data.join("settings.json");
+    let mut settings = load_json::<Settings>(&file).sanitized();
+    if !file.exists() && data.join(UPDATES_OFF).exists() {
+        settings.updates = false;
+    }
+    settings
+}
+
+/// The user's choice in the installer.
+pub fn choose_updates(data: &Path, on: bool) -> std::io::Result<()> {
+    let file = data.join("settings.json");
+    if file.exists() {
+        let mut settings = load_settings(data);
+        if settings.updates == on {
+            return Ok(());
+        }
+        settings.updates = on;
+        save_json(&file, &settings)
+    } else if on {
+        let _ = std::fs::remove_file(data.join(UPDATES_OFF)); // mostly not there
+        Ok(())
+    } else {
+        std::fs::write(data.join(UPDATES_OFF), "")
+    }
+}
+
 pub fn load_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
     let Ok(text) = std::fs::read_to_string(path) else { return T::default() };
     serde_json::from_str(&text).unwrap_or_else(|_| {
@@ -632,6 +663,27 @@ mod tests {
         assert_eq!(skipped, Settings::default());
         skipped.pick(&ids(&["gone"]));
         assert_eq!(skipped, Settings::default(), "an empty dock would leave nothing to open");
+    }
+
+    #[test]
+    fn the_installer_sets_the_search_for_updates() {
+        let dir = std::env::temp_dir().join(format!("screenhall-updates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_settings(&dir).updates, "on unless somebody turned it off");
+        choose_updates(&dir, false).unwrap();
+        assert!(!load_settings(&dir).updates);
+        assert!(first_start(&dir, &Session::default()), "still a new user");
+        choose_updates(&dir, true).unwrap();
+        assert!(load_settings(&dir).updates, "installed again with the tick");
+        choose_updates(&dir, false).unwrap();
+        // The onboarding saves the settings; from then on they count.
+        save_json(&dir.join("settings.json"), &Settings { gpu: false, ..Default::default() }).unwrap();
+        assert!(load_settings(&dir).updates);
+        choose_updates(&dir, false).unwrap();
+        let settings = load_settings(&dir);
+        assert!(!settings.updates && !settings.gpu, "the rest stays");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

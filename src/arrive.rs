@@ -38,6 +38,8 @@ pub struct Arrive {
     pub text: String,
     /// The user wants Screenhall in the taskbar.
     pub pin: bool,
+    /// Whether Screenhall looks for new versions by itself, as chosen in the installer.
+    pub updates: Option<bool>,
     /// What is not needed any more: the download, and the folder of the Screenhall before an update.
     pub leftovers: Vec<PathBuf>,
 }
