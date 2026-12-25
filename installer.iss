@@ -45,9 +45,10 @@ Source: "target\release\screenhall.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; Same path Screenhall's own "Show in Start menu" switch uses, so the switch shows it as on.
+; The AppUserModelID is the one in src/shortcut.rs; without it Windows does not let Screenhall ask to be pinned.
 ; An update keeps the user's choice: the entry comes back only if it is still there.
-Name: "{autoprograms}\Screenhall"; Filename: "{app}\screenhall.exe"; Check: not IsUpdate or StartMenuEntryExists
-Name: "{autodesktop}\Screenhall"; Filename: "{app}\screenhall.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Screenhall"; Filename: "{app}\screenhall.exe"; AppUserModelID: "BartisDev.Screenhall"; Check: not IsUpdate or StartMenuEntryExists
+Name: "{autodesktop}\Screenhall"; Filename: "{app}\screenhall.exe"; AppUserModelID: "BartisDev.Screenhall"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\screenhall.exe"; Description: "{cm:LaunchProgram,Screenhall}"; Flags: nowait postinstall skipifsilent

@@ -1,10 +1,11 @@
 //! Pins Screenhall to the taskbar. Windows forbids that to installers: the running app has to ask,
-//! right after something the user did, and Windows then asks the user itself.
+//! with an ID (src/shortcut.rs) and in front, and Windows then asks the user itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use windows_future::{AsyncStatus, IAsyncOperation};
 use windows::UI::Shell::{ITaskbarManagerDesktopAppSupportStatics, TaskbarManager};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 /// The wish from the installer, kept until the onboarding is done.
 const WISH: &str = "pin-to-taskbar";
@@ -37,21 +38,67 @@ pub fn wish(data: &Path) {
     let _ = std::fs::write(data.join(WISH), "");
 }
 
-/// Asks once, if the user ticked it in the installer. Call it on the main thread while Screenhall is
-/// in front. The answer does not matter: Windows does the pinning.
-pub fn ask(data: &Path) {
-    if std::fs::remove_file(data.join(WISH)).is_err() || !supported() {
-        return;
+/// How often it asks Windows again, once every few seconds with Screenhall in front. A new app may
+/// ask only after Windows has noticed its Start menu entry, which takes some seconds.
+const TRIES: u32 = 24;
+
+/// The wish on its way to Windows.
+pub struct Pin {
+    data: PathBuf,
+    tries: u32,
+    asked: Option<IAsyncOperation<bool>>,
+}
+
+impl Pin {
+    /// Only if the user ticked it in the installer and Windows was not asked yet.
+    pub fn new(data: &Path) -> Option<Pin> {
+        data.join(WISH).exists().then(|| Pin { data: data.into(), tries: 0, asked: None })
     }
-    let asked = || -> windows::core::Result<bool> {
-        let taskbar = TaskbarManager::GetDefault()?;
-        let can = taskbar.IsSupported()? && taskbar.IsPinningAllowed()?;
-        if can {
-            let _ = taskbar.RequestPinCurrentAppAsync()?;
+
+    /// Call it on the main thread, now and then, while Screenhall is in front. True once it is over.
+    /// Windows asks the user itself, in a notification, and does the pinning.
+    pub fn go_on(&mut self) -> bool {
+        if let Some(asked) = &self.asked {
+            match asked.Status() {
+                Ok(AsyncStatus::Started) => return false,
+                Ok(AsyncStatus::Completed) => return self.over(&format!("answer {:?}", asked.GetResults())),
+                _ => {
+                    crate::note(&self.data, &format!("pin to taskbar: {:?}", asked.ErrorCode()));
+                    self.asked = None;
+                    wish(&self.data);
+                }
+            }
         }
-        Ok(can)
-    };
-    crate::note(data, &format!("pin to taskbar: {}", asked().map_or_else(|e| HSTRING::from(e.message()).to_string(), |can| format!("asked {can}"))));
+        self.tries += 1;
+        if self.tries > TRIES || !supported() {
+            return self.over("not allowed");
+        }
+        match request() {
+            Ok(asked @ Some(_)) => {
+                crate::note(&self.data, &format!("pin to taskbar: asked, try {}", self.tries));
+                self.asked = asked;
+                // The question stays in the notifications even when Screenhall is closed.
+                let _ = std::fs::remove_file(self.data.join(WISH));
+            }
+            Ok(None) => {}
+            Err(e) => crate::note(&self.data, &format!("pin to taskbar: {e}")),
+        }
+        false
+    }
+
+    fn over(&self, how: &str) -> bool {
+        crate::note(&self.data, &format!("pin to taskbar: {how}"));
+        let _ = std::fs::remove_file(self.data.join(WISH));
+        true
+    }
+}
+
+fn request() -> windows::core::Result<Option<IAsyncOperation<bool>>> {
+    let taskbar = TaskbarManager::GetDefault()?;
+    if taskbar.IsSupported()? && taskbar.IsPinningAllowed()? {
+        return taskbar.RequestPinCurrentAppAsync().map(Some);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -68,13 +115,15 @@ mod tests {
     }
 
     #[test]
-    fn asking_uses_up_the_wish() {
+    fn a_wish_ends() {
         let dir = std::env::temp_dir().join(format!("screenhall-pin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        assert!(Pin::new(&dir).is_none(), "nothing asked without a wish");
         wish(&dir);
-        assert!(std::fs::remove_file(dir.join(WISH)).is_ok());
-        ask(&dir);
-        assert!(!dir.join("events.log").exists(), "nothing asked without a wish");
+        let mut pin = Pin::new(&dir).unwrap();
+        pin.tries = TRIES;
+        assert!(pin.go_on());
+        assert!(Pin::new(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

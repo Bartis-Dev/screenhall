@@ -1650,6 +1650,7 @@ dependencies = [
  "tao",
  "webview2-com",
  "windows",
+ "windows-future",
  "wry",
 ]
 

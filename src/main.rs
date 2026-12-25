@@ -256,6 +256,8 @@ struct App {
     /// The installer or update window that started this Screenhall, until its scene is gone.
     from: Option<arrive::Arrive>,
     veil: Option<arrive::Veil>,
+    /// "Pin to taskbar" from the installer, until Windows has the answer.
+    pin: Option<pin::Pin>,
     /// A browse page kept quiet because something else plays.
     muted: Option<usize>,
     session: Session,
@@ -406,6 +408,7 @@ fn hook(wv: &WebView, src: Src, proxy: &EventLoopProxy<Ev>) {
 impl App {
     fn new(target: &Target, sh: Rc<Shared>, from: Option<arrive::Arrive>) -> App {
         let session: Session = model::load_json(&sh.dir.join("session.json"));
+        let pin = pin::Pin::new(&sh.dir);
         let mut wb = WindowBuilder::new()
             .with_title("Screenhall")
             .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
@@ -499,6 +502,7 @@ impl App {
             news: None,
             from,
             veil: None,
+            pin,
             muted: None,
             session,
             gpu,
@@ -882,6 +886,17 @@ impl App {
         }
         let _ = self.dock.evaluate_script(&format!("setFullscreen({on})"));
         self.place_news();
+    }
+
+    /// Windows only allows it to the app in front.
+    fn ask_to_pin(&mut self) {
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if self.onboarding_view.is_some() || self.veil.is_some() || front.0 as isize != self.window.hwnd() {
+            return;
+        }
+        if self.pin.as_mut().is_some_and(pin::Pin::go_on) {
+            self.pin = None;
+        }
     }
 
     /// The card with the news in its corner, off the other small windows and in Screenhall's window.
@@ -1337,6 +1352,7 @@ impl App {
             Ev::Tick => {
                 self.awake.iter().for_each(|&i| self.poll(i));
                 self.yt.tick();
+                self.ask_to_pin();
             }
             Ev::Dock(id) if id == "move" => self.moving = true,
             Ev::Dock(id) if id.starts_with("order:") => self.reorder(&id["order:".len()..]),
@@ -1402,7 +1418,7 @@ impl App {
                         self.change_settings(settings);
                         let first = self.last_page();
                         self.go(target, first);
-                        pin::ask(&self.sh.dir);
+                        self.ask_to_pin();
                     }
                     Ok(OnboardingCmd::Painted) => {
                         if let Some(from) = &self.from {
@@ -1498,7 +1514,7 @@ impl App {
                 "done" => {
                     self.veil = None;
                     self.place_news();
-                    pin::ask(&self.sh.dir);
+                    self.ask_to_pin();
                 }
                 _ => {}
             },
@@ -1693,6 +1709,7 @@ fn browser_args(gpu: bool) -> String {
 
 fn main() {
     setup::main();
+    shortcut::introduce();
     wait_for_old();
     update::after_update();
     let dir = model::data_dir();
