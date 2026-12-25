@@ -1,5 +1,6 @@
-//! The card after an update: what the new version brought, and every version skipped before it. Its
-//! text is CHANGELOG.md, built into the exe. It sits in the corner of Screenhall's window, never
+//! The card with the news of a version and of every version skipped before it. It offers a new version
+//! with the CHANGELOG.md of that one. After an update it shows the CHANGELOG.md built into the exe, but
+//! only if the user has not read the same in the offer. It sits in the corner of Screenhall's window, never
 //! takes the keyboard, and stays until the user closes it.
 
 use crate::model::Edge;
@@ -22,13 +23,36 @@ const DOCK_ROOM: f64 = 130.0;
 /// The first version that kept `last-version`.
 const FIRST_KEPT: &str = "0.1.11";
 
-/// The update that just happened.
+/// The update that just happened, or the one on offer.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Update<'a> {
     /// The version before, if known.
     from: Option<String>,
     /// Every version since then with its lines, newest first.
     versions: Vec<(&'a str, Vec<&'a str>)>,
+    /// The version on offer.
+    offer: Option<&'a str>,
+}
+
+impl<'a> Update<'a> {
+    pub fn offered(offer: &'a crate::update::Offer) -> Update<'a> {
+        let current = crate::update::CURRENT;
+        Update { from: Some(current.into()), versions: versions(&offer.changelog, Some(current), &offer.version), offer: Some(&offer.version) }
+    }
+
+    /// Whether there is something to read.
+    pub fn has_lines(&self) -> bool {
+        !self.versions.is_empty()
+    }
+}
+
+/// The user has read the news of this version in its offer. Kept in `<data>\offer-seen`.
+pub fn seen(data: &Path, version: &str) {
+    let _ = std::fs::write(data.join("offer-seen"), version);
+}
+
+pub fn was_seen(data: &Path, version: &str) -> bool {
+    std::fs::read_to_string(data.join("offer-seen")).is_ok_and(|v| v.trim() == version)
 }
 
 fn parts(version: &str) -> Vec<u64> {
@@ -55,7 +79,7 @@ fn versions<'a>(changelog: &'a str, last: Option<&str>, current: &str) -> Vec<(&
 }
 
 /// What to show at this start: nothing unless a newer version runs than the one whose news the user
-/// confirmed last. That one is kept in `<data>\last-version`; see `confirm`.
+/// confirmed last, or read about before the update. That one is kept in `<data>\last-version`; see `confirm`.
 /// Until then every start also makes Windows read the icons again.
 pub fn pending(data: &Path) -> Option<Update<'static>> {
     let last = std::fs::read_to_string(data.join("last-version"));
@@ -75,11 +99,11 @@ fn pending_in<'a>(data: &Path, changelog: &'a str, current: &str) -> Option<Upda
         return None;
     }
     let versions = if new_user { Vec::new() } else { versions(changelog, last.as_deref(), current) };
-    if versions.is_empty() {
+    if versions.is_empty() || was_seen(data, current) {
         confirm_in(data, current);
         return None;
     }
-    Some(Update { from: last, versions })
+    Some(Update { from: last, versions, offer: None })
 }
 
 /// The user closed the card. Until then it comes back at the next start, together with the news of
@@ -97,6 +121,8 @@ pub struct News {
     pub view: WebView,
     /// What the page asked for, in logical pixels.
     pub height: Option<f64>,
+    /// The version on offer, and whether the card lists what it brings.
+    pub offer: Option<(String, bool)>,
 }
 
 impl News {
@@ -117,7 +143,7 @@ impl News {
             .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
             .build_as_child(&window)
             .expect("create news");
-        News { window, view, height: None }
+        News { window, view, height: None, offer: update.offer.map(|v| (v.into(), update.has_lines())) }
     }
 
     /// Puts the card into the corner of Screenhall's window that is farthest from the dock.
@@ -165,8 +191,17 @@ mod tests {
     }
 
     #[test]
+    fn offers_what_came_since_this_version() {
+        let current = crate::update::CURRENT;
+        let offer = |changelog: String| crate::update::Offer { version: "99.0.0".into(), changelog };
+        let full = offer(format!("## 99.0.0\n- New\n## 98.0.0\n- Skipped\n## {current}\n- Known\n"));
+        assert_eq!(Update::offered(&full).versions, [("99.0.0", vec!["New"]), ("98.0.0", vec!["Skipped"])]);
+        assert!(!Update::offered(&offer(String::new())).has_lines(), "the text could not be read");
+    }
+
+    #[test]
     fn shows_until_confirmed_after_an_update_and_never_to_new_users() {
-        let update = |from: Option<&str>| Some(Update { from: from.map(Into::into), versions: vec![("0.1.10", vec!["Bug fixes", "Small thing"])] });
+        let update = |from: Option<&str>| Some(Update { from: from.map(Into::into), versions: vec![("0.1.10", vec!["Bug fixes", "Small thing"])], offer: None });
         let dir = std::env::temp_dir().join(format!("screenhall-news-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -180,7 +215,14 @@ mod tests {
         assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "and back");
         std::fs::write(dir.join("last-version"), "gibberish").unwrap();
         assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(None), "a broken file");
+        std::fs::write(dir.join("last-version"), "0.1.9").unwrap();
+        seen(&dir, "0.2.0");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(Some("0.1.9")), "read about another version");
+        seen(&dir, "0.1.10");
+        assert_eq!(pending_in(&dir, LOG, "0.1.10"), None, "read before the update");
+        assert_eq!(std::fs::read_to_string(dir.join("last-version")).unwrap(), "0.1.10");
         // From a version that did not keep the file yet.
+        std::fs::remove_file(dir.join("offer-seen")).unwrap();
         std::fs::remove_file(dir.join("last-version")).unwrap();
         std::fs::write(dir.join("session.json"), "{}").unwrap();
         assert_eq!(pending_in(&dir, LOG, "0.1.10"), update(None));

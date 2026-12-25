@@ -1,11 +1,15 @@
 # What's new
 
-Screenhall shows these lines in a small card after an update (`src/news.rs`), so keep them short and
+Screenhall shows these lines in the card that offers an update (`src/news.rs`), so keep them short and
 in the user's words: one line per new function. Small repairs and speed-ups together are just
 "Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
 fail when the version in `Cargo.toml` has no section.
 
 Before a release, whoever publishes it (Dave or Bartis) agrees to its section: see `CLAUDE.md`.
+
+## 0.1.15
+- Screenhall tells you about a new version, and what it brings, before you update
+- Settings: turn the automatic search for updates off
 
 ## 0.1.14
 - The installer and the update window have a new look and lead straight into Screenhall

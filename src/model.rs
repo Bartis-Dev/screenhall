@@ -210,6 +210,8 @@ pub struct Settings {
     pub order: Vec<String>,
     pub dock: DockPlace,
     pub float: Floating,
+    /// Looks for a new version by itself. Installing it always takes a click.
+    pub updates: bool,
 }
 
 /// The side of Screenhall's window the dock sits at.
@@ -295,7 +297,7 @@ impl Floating {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { gpu: true, services: BTreeMap::new(), youtube: Default::default(), order: Vec::new(), dock: Default::default(), float: Default::default() }
+        Settings { gpu: true, services: BTreeMap::new(), youtube: Default::default(), order: Vec::new(), dock: Default::default(), float: Default::default(), updates: true }
             .sanitized()
     }
 }

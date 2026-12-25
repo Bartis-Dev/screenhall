@@ -39,7 +39,7 @@
 </div>
 <button id="x" aria-label="Close"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
 <script>
-  // One page for the installer ("install"), the offer of a new version ("offer") and the window that
+  // One page for the installer ("install"), the download of a new version ("download") and the window that
   // stays while the new version takes the old one's place ("swap").
   const info = /*INFO*/ {};
   const $ = (id) => document.getElementById(id);
@@ -95,13 +95,9 @@
       shown = goal = 0;
       draw();
     },
-    offer() {
-      look(`${name} is available`, `You have ${info.current}. Your tabs open again where you left off.`, "Later", "Update now");
+    download() {
       $("x").hidden = false;
-      act = { left: "later", go: begin, x: "later" };
-      say = null;
-      shown = goal = 0;
-      draw();
+      begin();
     },
     swap() {
       installing();
@@ -142,7 +138,7 @@
   // Called by Screenhall. `part`: 0 to 100 of the download or of the installation.
   window.progress = (part) => {
     if (install) run(part / 100, 2000);
-    else if (info.mode === "offer") run(part / 100 * LOADED, 1000);
+    else if (info.mode === "download") run(part / 100 * LOADED, 1000);
     else run(LOADED + part / 100 * (1 - LOADED), 5000);
   };
   // Everything is in place. There is nothing left to cancel.
