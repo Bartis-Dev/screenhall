@@ -13,7 +13,6 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 pub(crate) const NEWS_HTML: &str = include_str!("news.html");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
-const LOGO: &str = include_str!("../assets/logo.svg");
 const WIDTH: f64 = 390.0;
 /// The page reports the height its text needs. It gets it within these bounds and as far as
 /// Screenhall's window has room, with some left for the dock; beyond that its list scrolls.
@@ -108,7 +107,7 @@ impl News {
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
-            .with_html(crate::themed(NEWS_HTML).replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &crate::script_json(&info)))
+            .with_html(crate::themed(NEWS_HTML).replace("/*INFO*/ {}", &crate::script_json(&info)))
             .with_background_color(BG)
             .with_focused(false)
             .with_bounds(fill(&window))

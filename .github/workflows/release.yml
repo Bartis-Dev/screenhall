@@ -1,3 +1,4 @@
+# Before you push a tag: Dave or Bartis, whoever publishes, has agreed to the patch notes (CLAUDE.md).
 # Push a tag vX.Y.Z (annotated, its message becomes the release notes) to publish
 # screenhall-setup-X.Y.Z.exe (installer) and screenhall-portable-X.Y.Z.exe as a GitHub release.
 name: release

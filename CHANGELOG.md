@@ -5,6 +5,13 @@ in the user's words: one line per new function. Small repairs and speed-ups toge
 "Bug fixes". Every change adds its line to the section of the next version, at the top; the tests
 fail when the version in `Cargo.toml` has no section.
 
+Before a release, whoever publishes it (Dave or Bartis) agrees to its section: see `CLAUDE.md`.
+
+## 0.1.14
+- The installer and the update window have a new look and lead straight into Screenhall
+- The installer can pin Screenhall to the taskbar, where Windows 11 allows it
+- Buttons and switches are now in the blue of the logo
+
 ## 0.1.13
 - New users pick their services at the first start
 - After an update, a bigger card lists what is new, also from versions you skipped

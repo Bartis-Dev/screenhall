@@ -4,77 +4,74 @@
 <meta charset="utf-8">
 <title>Welcome</title>
 <!--THEME-->
+<!--SCENE-->
 <style>
   * { box-sizing: border-box; margin: 0; }
   [hidden] { display: none !important; }
-  html { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); user-select: none; }
+  html { background: var(--bg); color: var(--text); font: var(--body); user-select: none; }
   body { height: 100vh; overflow: hidden; display: grid; grid-template-rows: 1fr auto; }
   button { font: inherit; color: inherit; cursor: pointer; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   /* The dock, where the real one sits. */
-  #dock { position: fixed; z-index: 2; top: 12px; left: 12px; right: 12px; width: fit-content; margin-inline: auto; display: flex; align-items: center; gap: 12px; min-height: 82px; min-width: 82px; max-width: calc(100vw - 24px); padding: 14px; background: rgba(39,39,42,.95); border: 1px solid var(--line); border-radius: 24px; transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .2s; }
+  #dock { position: fixed; z-index: 2; top: 12px; left: 12px; right: 12px; width: fit-content; margin-inline: auto; display: flex; align-items: center; gap: 12px; min-height: 80px; min-width: 80px; max-width: calc(100vw - 24px); padding: 13px; background: rgba(39,39,42,.95); border: 1px solid var(--line); border-radius: 24px; transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .2s; }
   #dock.away { transform: translateY(-110px); opacity: 0; }
   #dock .icon { flex: 0 1 52px; min-width: 20px; aspect-ratio: 1; animation: in .2s cubic-bezier(.2,.8,.2,1); }
   #dock .slot { flex: 0 0 52px; height: 52px; border-radius: 23%; border: 1px dashed var(--hover); }
   @keyframes in { from { transform: scale(.4); opacity: 0; } }
-  #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 5px; margin-left: -48px; border-radius: 3px; background: rgba(255,255,255,.85); box-shadow: 0 0 9px rgba(255,255,255,.5);}
+  #bar { position: fixed; z-index: 1; top: 8px; left: 50%; width: 96px; height: 4px; margin-left: -48px; border-radius: 2px; background: #fff; box-shadow: 0 2px 12px rgba(255,255,255,.45);}
   #zone { position: fixed; z-index: 1; top: 0; left: 50%; width: 360px; height: 20px; margin-left: -180px; }
   .icon { display: grid; place-items: center; border-radius: 23%; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
   .icon img { width: 100%; height: 100%; object-fit: cover; }
   .icon img.glyph { padding: 19%; object-fit: contain; }
-  main { overflow-y: auto; margin-top: 104px; padding: 14px 32px 16px; display: grid; align-content: safe center; justify-items: center; }
+  main { overflow-y: auto; margin-top: 100px; padding: 8px 32px; display: grid; align-content: safe center; justify-items: center; }
   ::-webkit-scrollbar { width: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--surface-2); border-radius: 5px; border: 2px solid var(--bg); }
   ::-webkit-scrollbar-track { background: transparent; }
-  h1 { font-size: 26px; line-height: 1.25; font-weight: 600; text-align: center; text-wrap: balance; }
-  p { color: var(--text-dim); text-align: center; margin-top: 6px; text-wrap: balance; }
-  #grid { margin-top: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
-  #grid button { position: relative; display: grid; justify-items: center; gap: 8px; padding: 12px 6px 10px; background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--text-dim); font-size: 13px; line-height: 1.3; transition: background var(--ease), color var(--ease), border-color var(--ease); }
+  h1 { font: var(--title); text-align: center; text-wrap: balance; }
+  p { color: var(--text-dim); text-align: center; margin-top: 8px; text-wrap: balance; }
+  #grid { margin-top: 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
+  #grid button { position: relative; display: grid; justify-items: center; gap: 8px; padding: 12px 8px; background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--text-dim); font: var(--small); transition: background var(--ease), color var(--ease), border-color var(--ease); }
   #grid .icon { width: 48px; height: 48px; }
   #grid button:hover { background: var(--surface); color: var(--text); }
   #grid button[aria-pressed="true"] { background: var(--surface); border-color: var(--accent); color: var(--text); }
   #grid .tick { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: none; place-items: center; }
   #grid [aria-pressed="true"] .tick { display: grid; }
   .tick svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-  footer { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 14px 32px 22px; border-top: 1px solid var(--border); }
-  .main { min-width: 160px; border: 0; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); font-weight: 600; padding: 10px 22px; }
-  .main:hover { background: var(--accent-hover); }
-  .main:disabled { opacity: .4; cursor: default; }
-  .quiet { border: 0; background: none; color: var(--text-dim); border-radius: var(--radius-sm); padding: 10px 14px; }
-  .quiet:hover { background: var(--surface); color: var(--text); }
+  footer { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 16px 32px; border-top: 1px solid var(--border); }
   /* Step 2: the bar is a lamp, the picked services stand in its light. A drawn mouse shows the way up until the user has opened the dock once. */
   .two { --t: 3.6s; }
   .two main { position: relative; z-index: 0; margin-top: 0; padding-top: 96px; }
   .two:not(.learned) #bar { animation: flare var(--t) ease-in-out infinite; }
-  @keyframes flare { 0%, 40%, 88%, 100% { transform: none; box-shadow: 0 0 9px rgba(255,255,255,.5); } 52%, 76% { transform: scaleX(1.3); box-shadow: 0 0 10px 2px #fff, 0 0 34px 10px var(--accent); } }
+  @keyframes flare { 0%, 40%, 88%, 100% { transform: none; } 52%, 76% { transform: scaleX(1.25); } }
   /* Light without edges: brightness falls off with the angle (a wide halo and a bright core) and with the distance. The cones start above the window, so that they are as wide as the bar where they pass it. */
-  #beam { position: fixed; z-index: 0; top: -58px; left: 0; right: 0; height: calc(76vh + 58px); pointer-events: none; transition: opacity .5s; background: conic-gradient(from 180deg at 50% 0, rgba(214,220,255,.4) 0deg, rgba(214,220,255,.385) 5.75deg, rgba(214,220,255,.341) 11.5deg, rgba(214,220,255,.277) 17.25deg, rgba(214,220,255,.2) 23deg, rgba(214,220,255,.123) 28.75deg, rgba(214,220,255,.059) 34.5deg, rgba(214,220,255,.015) 40.25deg, rgba(214,220,255,0) 46deg, rgba(214,220,255,0) 314deg, rgba(214,220,255,.015) 319.75deg, rgba(214,220,255,.059) 325.5deg, rgba(214,220,255,.123) 331.25deg, rgba(214,220,255,.2) 337deg, rgba(214,220,255,.277) 342.75deg, rgba(214,220,255,.341) 348.5deg, rgba(214,220,255,.385) 354.25deg, rgba(214,220,255,.4) 360deg), conic-gradient(from 180deg at 50% 0, rgba(140,153,255,.26) 0deg, rgba(140,153,255,.25) 8.25deg, rgba(140,153,255,.222) 16.5deg, rgba(140,153,255,.18) 24.75deg, rgba(140,153,255,.13) 33deg, rgba(140,153,255,.08) 41.25deg, rgba(140,153,255,.038) 49.5deg, rgba(140,153,255,.01) 57.75deg, rgba(140,153,255,0) 66deg, rgba(140,153,255,0) 294deg, rgba(140,153,255,.01) 302.25deg, rgba(140,153,255,.038) 310.5deg, rgba(140,153,255,.08) 318.75deg, rgba(140,153,255,.13) 327deg, rgba(140,153,255,.18) 335.25deg, rgba(140,153,255,.222) 343.5deg, rgba(140,153,255,.25) 351.75deg, rgba(140,153,255,.26) 360deg); -webkit-mask: linear-gradient(transparent 66px, #000 74px, rgba(0,0,0,.62) 28%, rgba(0,0,0,.34) 48%, rgba(0,0,0,.14) 70%, rgba(0,0,0,.04) 87%, transparent); }
+  #beam { position: fixed; z-index: 0; top: -58px; height: calc(76vh + 58px); transition: opacity .5s; }
   .learned #beam { opacity: .45; }
   #hand { position: fixed; z-index: 3; top: 9px; left: calc(50% - 3px); width: 26px; height: 32px; fill: #fff; stroke: var(--bg); stroke-width: 1.6; stroke-linejoin: round; pointer-events: none; animation: rise var(--t) cubic-bezier(.5,0,.2,1) infinite; }
   @keyframes rise { 0% { transform: translateY(var(--way)); opacity: 0; } 12% { transform: translateY(var(--way)); opacity: 1; } 48%, 80% { transform: none; opacity: 1; } 92%, 100% { transform: none; opacity: 0; } }
   body:not(.two) #beam, body:not(.two) #hand, .learned #hand { display: none; }
   #try { display: grid; justify-items: center; }
   #try h1 { margin-top: clamp(20px, 5vh, 40px); }
-  #try p { font-size: 15px; }
   #cast { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(var(--s) * .2); max-width: min(620px, 86vw); padding-top: clamp(16px, 9vh, 90px); }
   #cast .icon { width: var(--s); height: var(--s); box-shadow: 0 0 0 1px var(--line), 0 18px 30px -8px rgba(0,0,0,.8); }
-  .two:not(.learned) #cast .icon { animation: lift var(--t) ease-in-out infinite; animation-delay: calc(var(--i) * 50ms); }
-  @keyframes lift { 0%, 44%, 90%, 100% { transform: none; } 58%, 76% { transform: translateY(-12px); } }
-  #floor { width: min(680px, 90vw); height: 36px; background: radial-gradient(closest-side, rgba(170,180,255,.26), rgba(150,163,255,.12) 40%, rgba(124,140,255,.03) 75%, transparent); }
+  /* The open dock takes the place of its handle. */
+  .two:has(#dock:not(.away)) #bar { opacity: 0; }
+  #floor { width: min(680px, 90vw); height: 36px; background: radial-gradient(closest-side, rgba(222,228,240,.2), rgba(222,228,240,.08) 45%, transparent); }
   /* Afterwards only the service that opens next is left. */
   .learned #cast .icon:not(:first-child) { display: none; }
   .learned #cast .icon { width: calc(var(--s) * 1.3); height: calc(var(--s) * 1.3); }
   .fly { position: fixed; z-index: 4; transform-origin: 0 0; }
-  #how.done { color: var(--accent); }
   #pick { width: min(100%, 940px); }
   @media (prefers-reduced-motion: reduce) {
-    #dock, #dock .icon, #beam, .two:not(.learned) #bar, .two:not(.learned) #cast .icon { transition: none; animation: none; }
+    #dock, #dock .icon, #beam, .two:not(.learned) #bar  { transition: none; animation: none; }
     #hand { display: none; }
   }
+  /* The installer's scene stands where the installer stood, then the lamp rises and becomes the dock. */
+  #arrive { position: fixed; z-index: 9; inset: 0; background: var(--bg); overflow: hidden; }
 </style>
 </head>
 <body>
-<div id="bar" hidden></div><div id="beam"></div><svg id="hand" viewBox="0 0 26 32" aria-hidden="true"><path d="M3 2v22l5.6-5.2 3.7 8.6 4-1.8-3.7-8.4H21z"/></svg><div id="zone" hidden></div>
+<div id="arrive" hidden><div class="scene big"><div class="light"></div><div class="lamp"><i></i></div><div class="logo"><!--LOGO--></div><h1></h1><p></p></div></div>
+<div id="bar" hidden></div><div id="beam" class="light"></div><svg id="hand" viewBox="0 0 26 32" aria-hidden="true"><path d="M3 2v22l5.6-5.2 3.7 8.6 4-1.8-3.7-8.4H21z"/></svg><div id="zone" hidden></div>
 <div id="dock" aria-label="Your dock"></div>
 <main>
   <section id="pick">
@@ -87,15 +84,16 @@
     <div id="floor"></div>
     <h1 id="head"></h1>
     <p id="how"></p>
-    <p>Sign in to each service once. Screenhall keeps you signed in.</p>
   </div>
 </main>
 <footer>
-  <button class="quiet" id="left">Skip</button>
-  <button class="main" id="next" disabled>Continue</button>
+  <button class="btn quiet" id="left">Skip</button>
+  <button class="btn main" id="next" disabled>Continue</button>
 </footer>
 <script>
   const services = /*SERVICES*/ [];
+  // Where the installer's scene stands, if it hands over to this page: { x, y, title, text }.
+  const from = /*FROM*/ null;
   const $ = (id) => document.getElementById(id);
   const send = (picked) => window.ipc.postMessage(JSON.stringify({ cmd: "done", services: picked }));
   const picked = []; // ids in the order they were clicked, which is their order in the dock
@@ -204,8 +202,8 @@
     timer = setTimeout(() => {
       if (!document.body.classList.contains("learned")) fly();
       $("dock").classList.remove("away");
-      $("head").textContent = "That's it";
-      $("how").textContent = "Later, click an icon up there to switch.";
+      $("head").textContent = "That's your dock";
+      $("how").textContent = "Click an icon to switch. You sign in to each service once.";
       $("how").classList.add("done");
       document.body.classList.add("learned");
     }, 150);
@@ -223,6 +221,41 @@
   // A held Enter or space must not press the next step's button as well.
   addEventListener("keydown", (e) => { if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault(); });
   draw();
+
+  // The way from the installer into this page. Screenhall calls it once the installer is gone.
+  window.arrive = () => {
+    const box = $("arrive"), q = (s) => box.querySelector(s), out = "cubic-bezier(.16,1,.3,1)";
+    if (box.hidden) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return box.remove();
+    const run = (el, frames, duration, delay = 0, easing = out) => el.animate(frames, { duration, delay, easing, fill: "both" });
+    const lamp = q(".lamp").getBoundingClientRect(), x = innerWidth / 2 - lamp.left - lamp.width / 2, y = 8 - lamp.top;
+    [q("h1"), q("p")].forEach((el) => run(el, [{ opacity: 1 }, { opacity: 0 }], 180, 200, "ease"));
+    run(q(".logo"), [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-24px) scale(.9)" }], 320, 260, "ease-in");
+    run(q(".light"), [{ opacity: 1 }, { opacity: 0 }], 420, 320, "ease");
+    q(".lamp").style.background = "none";
+    run(q(".lamp"), [{ transform: "none" }, { transform: `translate(${x}px, ${y}px) scaleX(.4)` }], 620, 320);
+    // The lamp opens into the dock.
+    run(q(".lamp"), [{ opacity: 1 }, { opacity: 0 }], 160, 720, "ease");
+    $("dock").style.transformOrigin = "50% 0";
+    run($("dock"), [{ opacity: 0, transform: "translateY(-10px) scale(1,.08)" }, { opacity: 1, transform: "none" }], 420, 680).onfinish = (e) => e.target.cancel();
+    [$("pick"), document.querySelector("footer")].forEach((el, i) => {
+      run(el, [{ opacity: 0, transform: `translateY(${i ? 0 : 16}px)` }, { opacity: 1, transform: "none" }], 480, 700).onfinish = (e) => e.target.cancel();
+    });
+    run(box, [{ backgroundColor: "#09090b" }, { backgroundColor: "rgba(9,9,11,0)" }], 1, 680).onfinish = () => { box.style.pointerEvents = "none"; };
+    setTimeout(() => { box.remove(); $("next").focus(); }, 1300);
+  };
+  if (from) {
+    const box = $("arrive"), scene = box.firstElementChild;
+    box.hidden = false;
+    box.querySelector("h1").textContent = from.title;
+    box.querySelector("p").textContent = from.text;
+    Object.assign(scene.style, { left: from.x + "px", top: from.y + "px" });
+    // Once it is on screen the installer can go. A covered window may draw no frames, hence the timeout.
+    let told = false;
+    const tell = () => { if (!told) { told = true; window.ipc.postMessage(JSON.stringify({ cmd: "painted" })); } };
+    requestAnimationFrame(() => requestAnimationFrame(tell));
+    setTimeout(tell, 500);
+  }
 </script>
 </body>
 </html>

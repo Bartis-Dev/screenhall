@@ -12,15 +12,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::arrive::{self, Signal};
+use crate::setup::{self, Swap};
 use crate::{BG, Ev, Shared, Target, fill};
-use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::dpi::PhysicalPosition;
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Theme, Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
-
-pub(crate) const DIALOG_HTML: &str = include_str!("update.html");
-const LOGO: &str = include_str!("../assets/logo.svg");
-const DIALOG: LogicalSize<f64> = LogicalSize::new(420.0, 196.0);
 
 /// Name of the exe and of the release files.
 pub const APP: &str = env!("CARGO_PKG_NAME");
@@ -29,6 +27,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DAY: u64 = 24 * 60 * 60;
+const DOWNLOAD: &str = "Download failed";
 
 fn curl_exe() -> Command {
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -101,15 +100,15 @@ impl Dialog {
             .with_resizable(false)
             .with_skip_taskbar(true)
             .with_visible(false)
-            .with_inner_size(DIALOG)
+            .with_inner_size(arrive::SMALL)
             .build(target)
             .expect("create update window");
-        let info = serde_json::json!({ "version": version, "current": CURRENT });
-        let html = crate::themed(DIALOG_HTML).replace("<!--LOGO-->", LOGO).replace("/*INFO*/ {}", &info.to_string());
+        setup::round(&window);
+        let info = serde_json::json!({ "mode": "offer", "version": version, "current": CURRENT });
         let p = sh.proxy.clone();
         let view = WebViewBuilder::new_with_web_context(&mut sh.ctx.borrow_mut())
             .with_additional_browser_args(&sh.args)
-            .with_html(html)
+            .with_html(setup::page(&info))
             .with_background_color(BG)
             .with_bounds(fill(&window))
             .with_ipc_handler(move |req| {
@@ -129,12 +128,18 @@ impl Dialog {
         Dialog { window, view, version: version.into(), cancel: Arc::default() }
     }
 
-    pub fn progress(&self, percent: u8) {
-        let _ = self.view.evaluate_script(&format!("progress({percent})"));
+    /// `None`: the size of the download is not known.
+    pub fn progress(&self, percent: Option<u8>) {
+        let _ = self.view.evaluate_script(&percent.map_or("unknown()".into(), |p| format!("progress({p})")));
     }
 
-    pub fn failed(&self, message: &str) {
-        let _ = self.view.evaluate_script(&format!("failed({})", serde_json::json!(message)));
+    /// The download is there. From here on the window only waits for the one that takes over.
+    pub fn installing(&self) {
+        let _ = self.view.evaluate_script("loaded()");
+    }
+
+    pub fn failed(&self, (title, text): (&str, &str)) {
+        let _ = self.view.evaluate_script(&format!("failed({}, {}, 'Try again')", serde_json::json!(title), serde_json::json!(text)));
     }
 }
 
@@ -142,8 +147,18 @@ fn installed(exe: &Path) -> bool {
     exe.with_file_name("unins000.exe").exists()
 }
 
+/// What the user reads when an update failed: a title and what to do. curl's own words go to the log.
+pub fn advice(error: &str) -> (&'static str, &str) {
+    match error {
+        e if e.starts_with(DOWNLOAD) => ("The download stopped", "Check your internet connection, then try again."),
+        e => ("The update did not start", e),
+    }
+}
+
 /// A downloaded update, ready to replace the running copy.
+#[derive(Debug)]
 pub struct Staged {
+    version: String,
     exe: PathBuf,
     file: PathBuf,
     setup: bool,
@@ -156,7 +171,7 @@ fn length(head: &str) -> Option<u64> {
 
 /// Downloads the release file. `progress` gets the percent done whenever it changes; a set
 /// `cancel` stops the download.
-pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Result<Staged, String> {
+pub fn download(version: &str, progress: impl Fn(Option<u8>), cancel: &AtomicBool) -> Result<Staged, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot find {APP}.exe: {e}"))?;
     let setup = installed(&exe);
     let asset = format!("{APP}-{}-{version}.exe", if setup { "setup" } else { "portable" });
@@ -164,6 +179,9 @@ pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Re
     let url = format!("{REPO}/releases/download/v{version}/{asset}");
     // Without a size the bar just moves.
     let total = curl(&["-IL", "-m", "30", &url]).ok().as_deref().and_then(length).filter(|&n| n > 0);
+    if total.is_none() {
+        progress(None);
+    }
     // A stalled download gives up instead of hanging forever.
     let mut child = curl_exe()
         .args(["-fL", "--retry", "2", "--speed-limit", "1024", "--speed-time", "30", "-o"])
@@ -180,7 +198,7 @@ pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Re
             let _ = std::fs::remove_file(&file);
             return Err("Cancelled".into());
         }
-        if let Some(status) = child.try_wait().map_err(|e| format!("Download failed: {e}"))? {
+        if let Some(status) = child.try_wait().map_err(|e| format!("{DOWNLOAD}: {e}"))? {
             break status;
         }
         if let Some(total) = total {
@@ -188,7 +206,7 @@ pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Re
             let percent = (got * 100 / total).min(99) as u8;
             if shown != Some(percent) {
                 shown = Some(percent);
-                progress(percent);
+                progress(Some(percent));
             }
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -199,15 +217,43 @@ pub fn download(version: &str, progress: impl Fn(u8), cancel: &AtomicBool) -> Re
             let _ = std::io::Read::read_to_string(&mut e, &mut err);
         }
         let _ = std::fs::remove_file(&file);
-        return Err(format!("Download failed: {}", err.trim()));
+        return Err(format!("{DOWNLOAD}: {}", err.trim()));
     }
-    progress(100);
-    Ok(Staged { exe, file, setup })
+    progress(Some(100));
+    Ok(Staged { version: version.into(), exe, file, setup })
 }
 
 impl Staged {
+    /// Lets a copy of this Screenhall take over the update window, which stands at `at`, and do the
+    /// rest: this one must be gone before it can be replaced. Quit right after. Blocks until the copy
+    /// shows the same picture. If that does not work, the update goes on without a window of ours.
+    pub fn hand_over(self, at: [i32; 2]) -> Result<(), String> {
+        if self.start_window(at).is_some() { Ok(()) } else { self.launch() }
+    }
+
+    fn start_window(&self, at: [i32; 2]) -> Option<()> {
+        let pid = std::process::id();
+        let dir = arrive::folder(pid);
+        std::fs::create_dir_all(&dir).ok()?;
+        let copy = dir.join(format!("{APP}.exe"));
+        std::fs::copy(std::env::current_exe().ok()?, &copy).ok()?;
+        let job = Swap { pid, exe: self.exe.clone(), file: self.file.clone(), setup: self.setup, version: self.version.clone(), at };
+        let mut child = Command::new(&copy).arg("--swap").env(setup::SWAP, serde_json::json!(job).to_string()).spawn().ok()?;
+        let painted = Signal::new(child.id(), "painted")?;
+        for _ in 0..200 {
+            if painted.wait(Duration::from_millis(50)) {
+                return Some(());
+            }
+            if !matches!(child.try_wait(), Ok(None)) {
+                return None;
+            }
+        }
+        let _ = child.kill();
+        None
+    }
+
     /// Starts the new version; the caller must quit right after.
-    pub fn launch(self) -> Result<(), String> {
+    fn launch(&self) -> Result<(), String> {
         if self.setup {
             // The setup closes what is left of the app and starts it again (/UPDATE=1, see installer.iss).
             Command::new(&self.file)
@@ -216,20 +262,25 @@ impl Staged {
                 .map_err(|e| format!("Cannot start the setup: {e}"))?;
             return Ok(());
         }
-        // A running exe can be renamed, not overwritten.
-        let old = self.exe.with_extension("exe.old");
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&self.exe, &old).map_err(|e| format!("Cannot replace {}: {e}", self.exe.display()))?;
-        if let Err(e) = std::fs::rename(&self.file, &self.exe) {
-            let _ = std::fs::rename(&old, &self.exe);
-            return Err(format!("Cannot replace {}: {e}", self.exe.display()));
-        }
+        replace(&self.exe, &self.file)?;
         Command::new(&self.exe)
             .env(crate::WAIT_PID, std::process::id().to_string())
             .spawn()
             .map_err(|e| format!("Cannot restart {APP}: {e}"))?;
         Ok(())
     }
+}
+
+/// Puts the new portable exe in the place of the old one. A running exe can be renamed, not overwritten.
+pub fn replace(exe: &Path, file: &Path) -> Result<(), String> {
+    let old = exe.with_extension("exe.old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).map_err(|e| format!("Cannot replace {}: {e}", exe.display()))?;
+    if let Err(e) = std::fs::rename(file, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(format!("Cannot replace {}: {e}", exe.display()));
+    }
+    Ok(())
 }
 
 /// At start, after wait_for_old: removes the exe a portable copy renamed while updating itself.
@@ -255,6 +306,26 @@ mod tests {
         let head = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: x\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 4873216\r\n\r\n";
         assert_eq!(length(head), Some(4873216));
         assert_eq!(length("HTTP/1.1 200 OK\r\n"), None);
+    }
+
+    #[test]
+    fn says_what_to_do_when_an_update_fails() {
+        assert_eq!(advice("Download failed: curl: (6) Could not resolve host").0, "The download stopped");
+        assert_eq!(advice("Cannot replace x").1, "Cannot replace x");
+    }
+
+    #[test]
+    fn replaces_a_portable_copy_or_leaves_it() {
+        let dir = std::env::temp_dir().join(format!("screenhall-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, new) = (dir.join("s.exe"), dir.join("s.exe.new"));
+        std::fs::write(&exe, "old").unwrap();
+        assert!(replace(&exe, &new).is_err());
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old", "still there without a new one");
+        std::fs::write(&new, "new").unwrap();
+        replace(&exe, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

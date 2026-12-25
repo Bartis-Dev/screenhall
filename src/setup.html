@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Screenhall</title>
+<!--THEME-->
+<!--SCENE-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); user-select: none; }
+  /* Windows darkens the outermost pixel of a window without a frame. */
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none; border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #x { position: absolute; z-index: 1; top: 0; right: 0; width: 46px; height: 40px; border: 0; background: none; color: var(--text-dim); }
+  #x:hover { background: var(--surface-2); color: var(--text); }
+  #x:focus-visible { outline-offset: -3px; }
+  .big #go { min-width: 200px; }
+  .opt { color: var(--text-dim); }
+  .opt label { display: flex; gap: 8px; align-items: center; height: 32px; cursor: pointer; }
+  .opt input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  #folder { max-width: 260px; height: 32px; padding: 0; border: 0; background: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--hover); }
+  #folder:hover, .opt label:hover { color: var(--text); }
+  #text.error { user-select: text; }
+</style>
+<body>
+<div class="scene" id="scene">
+  <div class="light"></div>
+  <div class="lamp" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+  <div class="logo"><!--LOGO--></div>
+  <h1 id="title"></h1>
+  <p id="text" role="status" aria-live="polite"></p>
+  <div class="row" id="buttons"><button class="btn" id="left"></button><button class="btn main" id="go"></button></div>
+  <div class="row opt" id="opt" hidden>
+    <label><input type="checkbox" id="desktop" checked>Desktop icon</label>
+    <label id="pinrow"><input type="checkbox" id="pin">Pin to taskbar</label>
+    <button id="folder">Change folder</button>
+  </div>
+</div>
+<button id="x" aria-label="Close"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+<script>
+  // One page for the installer ("install"), the offer of a new version ("offer") and the window that
+  // stays while the new version takes the old one's place ("swap").
+  const info = /*INFO*/ {};
+  const $ = (id) => document.getElementById(id);
+  const send = (cmd) => window.ipc.postMessage(cmd);
+  const install = info.mode === "install", name = install ? "Screenhall" : `Screenhall ${info.version}`;
+  // Downloading an update fills the lamp up to here, installing it the rest.
+  const LOADED = 0.8;
+  let act = {}, shown = 0, goal = 0, speed = 0, say = null, last = 0;
+
+  function look(title, text, left, go, quiet = false) {
+    $("title").textContent = title;
+    $("text").textContent = text;
+    $("text").className = "";
+    $("buttons").hidden = !left && !go;
+    for (const [id, label] of [["left", left], ["go", go]]) {
+      $(id).hidden = !label;
+      $(id).textContent = label || "";
+    }
+    $("left").className = quiet ? "btn quiet" : "btn";
+    $("opt").hidden = true;
+  }
+
+  // The lamp is the progress bar: it grows from the middle, and the light with it.
+  function draw() {
+    document.querySelector(".lamp i").style.transform = `scaleX(${shown})`;
+    document.querySelector(".lamp").setAttribute("aria-valuenow", Math.round(shown * 100));
+    document.querySelector(".light").style.opacity = 0.25 + 0.75 * shown;
+    document.querySelector(".logo").style.filter = `brightness(${0.6 + 0.4 * shown})`;
+    say?.();
+  }
+  // Moves towards the goal at no more than `speed` (the whole lamp per millisecond), so that a quick
+  // step can still be seen. A timer instead of animation frames, which a covered window may not get.
+  setInterval(() => {
+    const now = performance.now(), step = (now - last) * speed;
+    last = now;
+    if (shown === goal) return;
+    shown = goal > shown ? Math.min(goal, shown + step) : goal;
+    draw();
+    if (shown === 1) {
+      if (install) $("text").textContent = "Screenhall opens in a moment";
+      send("full");
+    }
+  }, 16);
+  const run = (to, whole) => { goal = to; speed = 1 / whole; };
+
+  const start = {
+    install() {
+      look("Screenhall", "Your streaming services in one app", "", "Install");
+      $("opt").hidden = false;
+      $("x").hidden = false;
+      act = { go: begin, x: "close" };
+      say = null;
+      shown = goal = 0;
+      draw();
+    },
+    offer() {
+      look(`${name} is available`, `You have ${info.current}. Your tabs open again where you left off.`, "Later", "Update now");
+      $("x").hidden = false;
+      act = { left: "later", go: begin, x: "later" };
+      say = null;
+      shown = goal = 0;
+      draw();
+    },
+    swap() {
+      installing();
+      shown = goal = LOADED;
+      draw();
+    },
+  };
+
+  function begin() {
+    say = () => { $("text").textContent = Math.round(shown / (install ? 1 : LOADED) * 100) + " %"; };
+    if (install) {
+      const wish = { desktop: $("desktop").checked, pin: $("pin").checked && !$("pinrow").hidden };
+      // What replaces an installed copy cannot be taken back halfway.
+      look("Installing Screenhall", "0 %", info.installed ? "" : "Cancel", "", true);
+      $("x").hidden = info.installed;
+      act = info.installed ? {} : { left: cancel, x: cancel };
+      send("install:" + JSON.stringify(wish));
+    } else {
+      look(`Downloading ${name}`, "0 %", "Cancel", "", true);
+      act = { left: "cancel", x: "cancel" };
+      send("update");
+    }
+    $("left").focus({ focusVisible: false });
+  }
+  function cancel() {
+    act = {};
+    $("left").disabled = true;
+    goal = shown;
+    send("cancel");
+  }
+  function installing() {
+    look(`Installing ${name}`, "Screenhall opens again in a moment");
+    $("x").hidden = true;
+    act = {};
+    say = null;
+  }
+
+  // Called by Screenhall. `part`: 0 to 100 of the download or of the installation.
+  window.progress = (part) => {
+    if (install) run(part / 100, 2000);
+    else if (info.mode === "offer") run(part / 100 * LOADED, 1000);
+    else run(LOADED + part / 100 * (1 - LOADED), 5000);
+  };
+  // Everything is in place. There is nothing left to cancel.
+  window.ready = () => {
+    $("buttons").hidden = $("x").hidden = true;
+    act = {};
+    run(1, install ? 2000 : 5000);
+  };
+  window.unknown = () => run(LOADED / 2, 60000); // the size of the download is not known
+  window.loaded = () => { installing(); shown = goal = LOADED; draw(); };
+  window.again = () => { $("left").disabled = false; start[info.mode](); };
+  // `button`: what tries again or helps; "" for only "Close".
+  window.failed = (title, text, button) => {
+    say = null;
+    shown = goal = 0;
+    draw();
+    look(title, text, "Close", button);
+    $("text").className = "error";
+    $("x").hidden = $("left").disabled = false;
+    act = { left: install || info.mode === "swap" ? "close" : "later", go: info.mode === "swap" ? "open" : begin, x: install || info.mode === "swap" ? "close" : "later" };
+    (button ? $("go") : $("left")).focus();
+  };
+  window.folder = (path, error) => {
+    $("folder").textContent = path || "Change folder";
+    $("folder").title = path;
+    $("text").textContent = error || "Your streaming services in one app";
+  };
+
+  window.press = (what) => { const a = act[what]; typeof a === "function" ? a() : a && send(a); };
+  $("left").onclick = () => press("left");
+  // The button changes its meaning under the mouse, so a double click must not act twice.
+  $("go").onclick = (e) => { if (e.detail < 2) press("go"); };
+  $("x").onclick = () => press("x");
+  $("folder").onclick = () => send("folder");
+  addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("x").hidden) press("x"); });
+  addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.target.closest("button, label, .error")) send("drag"); });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  $("scene").classList.add(install ? "big" : "small");
+  $("pinrow").hidden = !info.pin;
+  last = performance.now();
+  start[info.mode]();
+  $("go").focus({ focusVisible: false });
+  let told = false;
+  const tell = () => { if (!told) { told = true; send("painted"); } };
+  requestAnimationFrame(() => requestAnimationFrame(tell));
+  setTimeout(tell, 500);
+</script>
+</html>
